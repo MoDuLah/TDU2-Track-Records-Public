@@ -1,5 +1,3 @@
-using System;
-
 namespace TDU2_Track_Records
 {
     public class VehicleDetails
@@ -22,7 +20,7 @@ namespace TDU2_Track_Records
         public string DriveName { get; set; }
         public string HouseStoredNameIbiza { get; set; }
         public string HouseStoredNameHawaii { get; set; }
-        public string VehicleFrontTires { get; set; } 
+        public string VehicleFrontTires { get; set; }
         public string VehicleRearTires { get; set; }
         public string VehiclePrice { get; set; }
         public string VehicleEngineDisplacement { get; set; }
@@ -36,8 +34,8 @@ namespace TDU2_Track_Records
         public string VehicleMaxPower { get; set; }
         public string VehicleMaxPowerRPM { get; set; }
         public string VehicleWeight { get; set; }
-        public double VehicleOdometerMetric { get; set; }
-        public double VehicleOdometerImperial { get; set; }
+        public double? VehicleOdometerMetric { get; set; }
+        public double? VehicleOdometerImperial { get; set; }
         public double VehicleAccelerationTime { get; set; }
         public double VehiclePowerWeightRatio { get; set; }
         public string Acceleration0To100Kph { get; set; }

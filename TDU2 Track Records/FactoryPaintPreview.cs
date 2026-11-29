@@ -18,8 +18,6 @@ namespace TDU2_Track_Records
             public string name { get; set; }
             public int price { get; set; }
             public string primary { get; set; }
-            public string secondary { get; set; }
-            public bool has_secondary { get; set; }
         }
 
         private static readonly Lazy<ILookup<int, FactoryPaint>> Catalogue =
@@ -52,7 +50,7 @@ namespace TDU2_Track_Records
             var panel = new StackPanel { Margin = new Thickness(10, 0, 10, 8) };
             panel.Children.Add(new TextBlock
             {
-                Text = $"FACTORY PAINTS ({paints.Length})",
+                Text = $"EXTERIOR PAINTS ({paints.Length})",
                 Foreground = new SolidColorBrush(Color.FromRgb(170, 174, 183)),
                 FontSize = 11,
                 Margin = new Thickness(0, 0, 0, 4)
@@ -61,24 +59,12 @@ namespace TDU2_Track_Records
             var swatches = new WrapPanel();
             foreach (FactoryPaint paint in paints)
             {
-                var colours = new Grid();
-                colours.ColumnDefinitions.Add(new ColumnDefinition());
-                colours.Children.Add(CreateColour(paint.primary));
-                if (paint.has_secondary)
-                {
-                    colours.ColumnDefinitions.Add(new ColumnDefinition());
-                    Border secondary = CreateColour(paint.secondary);
-                    Grid.SetColumn(secondary, 1);
-                    colours.Children.Add(secondary);
-                }
-
                 string price = paint.price > 0 ? "+" + paint.price.ToString("C0",
                     System.Globalization.CultureInfo.GetCultureInfo("en-US"))
                     : paint.price == 0 ? "Included" : "Price unavailable";
-                bool unresolved = paint.primary == null || (paint.has_secondary && paint.secondary == null);
                 string description = paint.name + "\n" + price + "\n" +
-                    (unresolved ? "Colour preview unavailable for this finish."
-                        : "Base-colour preview. Metallic, pearl and texture effects vary in game.");
+                    (paint.primary == null ? "Main body colour preview unavailable for this finish."
+                        : "Main body colour preview. Accents and finish effects vary in game.");
                 var swatch = new Border
                 {
                     Width = 28,
@@ -86,7 +72,7 @@ namespace TDU2_Track_Records
                     Margin = new Thickness(0, 0, 5, 5),
                     BorderBrush = new SolidColorBrush(Color.FromRgb(132, 136, 144)),
                     BorderThickness = new Thickness(1),
-                    Child = colours,
+                    Child = CreateColour(paint.primary),
                     ToolTip = description,
                     Focusable = true,
                     Cursor = System.Windows.Input.Cursors.Help

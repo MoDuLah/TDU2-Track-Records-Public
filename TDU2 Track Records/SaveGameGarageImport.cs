@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace TDU2_Track_Records
@@ -126,6 +128,7 @@ namespace TDU2_Track_Records
                         garage_capacity INTEGER,
                         odometer_metric REAL NOT NULL,
                         odometer_imperial REAL NOT NULL,
+                        odometer_from_save INTEGER NOT NULL DEFAULT 0,
                         is_present INTEGER NOT NULL DEFAULT 1,
                         imported_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                         UNIQUE(profile_key, instance_id)
@@ -160,6 +163,7 @@ namespace TDU2_Track_Records
                 EnsureColumn(connection, "save_profiles", "discovery_points", "INTEGER");
                 EnsureColumn(connection, "save_profiles", "social_points", "INTEGER");
                 SaveObjectiveSync.EnsureSchema(connection);
+                EnsureColumn(connection, "garage_vehicles", "odometer_from_save", "INTEGER NOT NULL DEFAULT 0");
                 EnsureColumn(connection, "garage_vehicles", "house_hash", "INTEGER");
                 EnsureColumn(connection, "garage_vehicles", "house_id", "INTEGER");
                 EnsureColumn(connection, "garage_vehicles", "garage_slot", "INTEGER");
@@ -332,6 +336,29 @@ namespace TDU2_Track_Records
             }
         }
 
+        private static readonly SemaphoreSlim ImportGate = new SemaphoreSlim(1);
+
+        internal static async Task<GarageImportResult> ImportLiveDataAsync(string connectionString, string dataPath,
+            string requiredActiveProfile = null)
+        {
+            await ImportGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await Task.Run(() =>
+                {
+                    bool manual = requiredActiveProfile == null;
+                    if (!manual && !NeedsSync(connectionString, dataPath))
+                        return null;
+                    return ImportLiveData(connectionString, dataPath, activateProfile: manual,
+                        requiredActiveProfile: requiredActiveProfile);
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                ImportGate.Release();
+            }
+        }
+
         public static GarageImportResult ImportLiveData(string connectionString, string dataPath, bool activateProfile = true,
             string requiredActiveProfile = null)
         {
@@ -355,7 +382,8 @@ namespace TDU2_Track_Records
                     if (requiredActiveProfile != null)
                     {
                         using (var active = new SQLiteCommand(
-                            "SELECT source_sha256 FROM save_profiles WHERE profile_key=@Key AND is_active=1", connection, transaction))
+                            "SELECT CASE WHEN " + HasUnverifiedOdometer + " THEN '' ELSE source_sha256 END " +
+                            "FROM save_profiles WHERE profile_key=@Key AND is_active=1", connection, transaction))
                         {
                             active.Parameters.AddWithValue("@Key", requiredActiveProfile);
                             object importedHash = active.ExecuteScalar();
@@ -441,7 +469,7 @@ namespace TDU2_Track_Records
                             SET vehicle_id=@VehicleId, garage_index=@GarageIndex,
                                 house_hash=@HouseHash, garage_slot=@GarageSlot,
                                 garage_capacity=@GarageCapacity,
-                                odometer_metric=@Metric, odometer_imperial=@Imperial,
+                                odometer_metric=@Metric, odometer_imperial=@Imperial, odometer_from_save=1,
                                 is_present=1, imported_utc=CURRENT_TIMESTAMP
                             WHERE profile_key=@ProfileKey AND instance_id=@InstanceId;";
                         int updated;
@@ -456,10 +484,10 @@ namespace TDU2_Track_Records
                                 INSERT INTO garage_vehicles
                                     (profile_key, instance_id, vehicle_id, garage_index,
                                      house_hash, garage_slot, garage_capacity,
-                                     odometer_metric, odometer_imperial, is_present)
+                                     odometer_metric, odometer_imperial, odometer_from_save, is_present)
                                 VALUES (@ProfileKey, @InstanceId, @VehicleId, @GarageIndex,
                                         @HouseHash, @GarageSlot, @GarageCapacity,
-                                        @Metric, @Imperial, 1);";
+                                         @Metric, @Imperial, 1, 1);";
                             using (var command = new SQLiteCommand(insertVehicle, connection, transaction))
                             {
                                 AddVehicleParameters(command, snapshot.profile_key, vehicle);
@@ -514,6 +542,11 @@ namespace TDU2_Track_Records
                 throw new IOException("DATA changed during the import. The database import was rolled back.");
         }
 
+        private const string HasUnverifiedOdometer = @"EXISTS (
+            SELECT 1 FROM garage_vehicles g WHERE g.profile_key=save_profiles.profile_key
+                AND g.is_present=1 AND g.odometer_from_save=0
+        )";
+
         public static bool NeedsSync(string connectionString, string dataPath)
         {
             if (string.IsNullOrWhiteSpace(dataPath) || !File.Exists(dataPath))
@@ -528,7 +561,7 @@ namespace TDU2_Track_Records
                 using (var command = new SQLiteCommand(
                     @"SELECT source_sha256 FROM save_profiles
                       WHERE profile_key=@Key AND objective_source_sha256=source_sha256 COLLATE NOCASE
-                        AND objective_mapping_version=@Version LIMIT 1", connection))
+                        AND objective_mapping_version=@Version AND NOT " + HasUnverifiedOdometer + " LIMIT 1", connection))
                 {
                     command.Parameters.AddWithValue("@Key", profileKey);
                     command.Parameters.AddWithValue("@Version", SaveObjectiveSync.MappingVersion);

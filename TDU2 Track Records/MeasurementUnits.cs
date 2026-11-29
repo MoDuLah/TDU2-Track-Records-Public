@@ -23,10 +23,10 @@ namespace TDU2_Track_Records
         private static readonly ConditionalWeakTable<TextBox, DraftConversion> DraftConversions =
             new ConditionalWeakTable<TextBox, DraftConversion>();
 
-        public static bool TryParse(string text, out double value)
+        public static bool TryParse(string text, out double value, NumberStyles styles = NumberStyles.Float)
         {
-            return (double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value) ||
-                    double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) &&
+            return (double.TryParse(text, styles, CultureInfo.CurrentCulture, out value) ||
+                    double.TryParse(text, styles, CultureInfo.InvariantCulture, out value)) &&
                    !double.IsNaN(value) && !double.IsInfinity(value);
         }
 

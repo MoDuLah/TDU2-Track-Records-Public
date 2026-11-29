@@ -1,7 +1,8 @@
 """Export factory paint swatches from an installed TDU2 catalogue and material banks.
 
-Swatches use the material's RAMPCLR1 base colour where available. They do not
-reproduce lighting, metallic flakes, or textures. Unresolved finishes remain null.
+Swatches use the main exterior material's RAMPCLR1 base colour where available.
+They don't reproduce accents, lighting, metallic flakes, or textures.
+Unresolved finishes remain null.
 """
 import argparse
 import json
@@ -236,17 +237,16 @@ def build_catalogue(assets, database):
             path = f'euro/bnk/vehicules/high/{car["_car_file_name"].lower()}.bnk'
             materials = assets.materials(path)
         for index, paint in enumerate(paints):
-            primary = paint["_color_id_1"]
-            secondary = paint["_color_id_2"]
+            # The second exterior material can describe a stripe, sideblade, or
+            # simply repeat the main paint. Cabin finishes have separate IDs.
+            body_material = paint["_color_id_1"]
             name = paint["_color_name"].strip()
             result.append({
                 "vehicle_id": car_id,
                 "paint_index": index,
                 "name": name if name not in ("", "--", "##") else "Factory finish",
                 "price": paint["_price"],
-                "primary": resolve_material(materials, primary),
-                "secondary": resolve_material(materials, secondary),
-                "has_secondary": secondary not in ("", "##"),
+                "primary": resolve_material(materials, body_material),
             })
     return result
 

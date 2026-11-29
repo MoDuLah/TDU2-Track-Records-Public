@@ -136,11 +136,6 @@
                             </GroupBox>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,0">
-                            <GroupBox Header="Owned" VerticalAlignment="Top">
-                                <TextBlock x:Name="HouseOwned" FontWeight="Bold" HorizontalAlignment="Center"/>
-                            </GroupBox>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,0">
                             <GroupBox Header="Max Slots" VerticalAlignment="Top">
                                 <TextBlock x:Name="HouseMaxSlots" FontWeight="Bold" HorizontalAlignment="Center"/>
                             </GroupBox>
@@ -154,25 +149,12 @@
                       MouseLeftButtonDown="dealerships_MouseLeftButtonDown"
                       VirtualizingStackPanel.IsVirtualizing="True"
                       FocusVisualStyle="{x:Null}"
-                      VerticalScrollBarVisibility="Auto"
+                      VerticalScrollBarVisibility="Visible"
                       HorizontalScrollBarVisibility="Disabled"
                       ClipToBounds="True"
                       HorizontalContentAlignment="Stretch"
                       VerticalContentAlignment="Stretch">
-                <Grid x:Name="VehiclesStackPanel">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                </Grid>
+                <Grid x:Name="VehiclesStackPanel" VerticalAlignment="Top"/>
             </ScrollViewer>
 
             <Border x:Name="GarageSearchResultsPanel" Grid.Column="1" Grid.Row="2" Grid.RowSpan="2" Grid.ColumnSpan="2"

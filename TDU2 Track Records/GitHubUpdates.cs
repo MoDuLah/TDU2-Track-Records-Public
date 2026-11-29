@@ -144,7 +144,7 @@ namespace TDU2_Track_Records
                     if (seed != null && seed.Length <= 128L * 1024 * 1024)
                         seed.ExtractToFile(reference);
                 }
-                explanation = "Downloaded the full Windows ZIP. This release does not provide a complete set of individual update files.";
+                explanation = "Downloaded the verified full Windows ZIP for this release.";
             }
 
             string schema;
@@ -167,11 +167,21 @@ namespace TDU2_Track_Records
 
         private static UpdateFile[] GetChangedFiles(UpdateManifest manifest, GitHubRelease release, string install)
         {
-            if (manifest?.format != 1 || manifest.files == null ||
-                manifest.files.Any(file => file == null || file.path == null) ||
-                manifest.files.Length != ReleaseFiles.Length ||
-                !new HashSet<string>(ReleaseFiles, StringComparer.Ordinal).SetEquals(manifest.files.Select(file => file.path)))
-                throw new InvalidDataException("The release manifest does not match the Track Records package.");
+            if (manifest == null || manifest.format < 1)
+                throw new InvalidDataException("The release manifest is invalid.");
+            if (manifest.format > 1)
+                return null;
+
+            if (manifest.files == null || manifest.files.Length == 0 ||
+                manifest.files.Any(file => file == null || string.IsNullOrWhiteSpace(file.path) ||
+                    string.IsNullOrWhiteSpace(file.asset) || file.sha256 == null ||
+                    file.sha256.Length != 64 || !file.sha256.All(Uri.IsHexDigit)) ||
+                manifest.files.Select(file => file.path).Distinct(StringComparer.Ordinal).Count() != manifest.files.Length ||
+                manifest.files.Select(file => file.asset).Distinct(StringComparer.Ordinal).Count() != manifest.files.Length)
+                throw new InvalidDataException("The release manifest is invalid.");
+
+            if (!new HashSet<string>(ReleaseFiles, StringComparer.Ordinal).SetEquals(manifest.files.Select(file => file.path)))
+                return null;
 
             var changed = new List<UpdateFile>();
             foreach (var file in manifest.files)
@@ -188,8 +198,7 @@ namespace TDU2_Track_Records
                 var asset = release.assets.SingleOrDefault(item => item.name == file.asset);
                 if (asset == null)
                     return null;
-                if (string.IsNullOrEmpty(file.sha256) ||
-                    !string.Equals(asset.digest, "sha256:" + file.sha256, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(asset.digest, "sha256:" + file.sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("A release file has an invalid checksum in the update manifest.");
                 changed.Add(file);
             }

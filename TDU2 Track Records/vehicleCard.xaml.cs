@@ -75,79 +75,7 @@ namespace TDU2_Track_Records
         }
         private VehicleDetails GetVehicleDetails(int vehicleId)
         {
-            VehicleDetails vehicle = null;
-            using (SQLiteConnection conn = new SQLiteConnection(connectionString))
-            {
-                conn.Open();
-                string query = @"SELECT vehicles.*,
-                                        CAST(_vehicle_image AS BLOB) AS _vehicle_image_bytes
-                                 FROM vehicles
-                                 WHERE Id = @Id";
-                using (SQLiteCommand cmd = new SQLiteCommand(query, conn))
-                {
-                    cmd.Parameters.AddWithValue("@Id", vehicleId);
-                    using (SQLiteDataReader reader = cmd.ExecuteReader())
-                    {
-                        if (reader.Read())
-                        {
-                            vehicle = new VehicleDetails
-                            {
-                                id = Convert.ToInt32(reader["id"]),
-                                // Header banner
-                                VehicleName = reader["_vehicle_name"].ToString(),
-                                VehicleImage = reader["_vehicle_image_bytes"] != DBNull.Value
-                                    ? (byte[])reader["_vehicle_image_bytes"]
-                                    : null,
-                                VehicleCategory = reader["_vehiclecategory_name"].ToString(),
-                                VehicleLevel = reader["_upgrade_level"].ToString(),
-                                // Statistics
-                                StatAcc = reader["_stat_acc"].ToString(),
-                                StatSpeed = reader["_stat_speed"].ToString(),
-                                StatBrake = reader["_stat_break"].ToString(),
-                                Difficulty = reader["_difficulty"].ToString(),
-                                CanPaint = Convert.ToBoolean(reader["_vehicle_can_paint"]),
-                                CanSticker = Convert.ToBoolean(reader["_vehicle_can_sticker"]),
-                                CanUpgrade = Convert.ToBoolean(reader["_vehicle_can_upgrade"]),
-                                // Chassis
-                                EnginePosition = reader["_engine_position_name"].ToString(),
-                                DriveName = reader["_drive_name"].ToString(),
-                                Length = reader["_length"].ToString() + "mm",
-                                Width = reader["_width"].ToString() + "mm",
-                                VehicleFrontTires = reader["_tires_front"] != DBNull.Value ? reader["_tires_front"].ToString() : "N/A",
-                                VehicleRearTires = reader["_tires_rear"] != DBNull.Value ? reader["_tires_rear"].ToString() : "N/A",
-                                BrakesCharacteristicsFront = reader["_brakes_characteristics_front"].ToString() + " " + reader["_brakes_dim_front"].ToString() + "mm",
-                                BrakesCharacteristicsRear = reader["_brakes_characteristics_rear"].ToString() + " " + reader["_brakes_dim_rear"].ToString() + "mm",
-                                // Engine
-                                Displacement = reader["_displacement"].ToString(),
-                                EngineTypeName = reader["_engine_type_name"].ToString(),
-                                TorqueNm = reader["_torque_nm"].ToString(),
-                                TorqueRpm = reader["_torque_rpm"].ToString(),
-                                PowerBhp = reader["_power_bhp"].ToString(),
-                                PowerRpm = reader["_power_rpm"].ToString(),
-                                // Performance
-                                NbGears = reader["_nb_gears"].ToString() + " Gears",
-                                GearboxName = reader["_gearbox_name"].ToString(),
-                                MaxTheoreticalSpeed = reader["_max_theorical_speed"].ToString(),
-                                Acceleration0To100Kph = reader["_acceleration_0_100_kph"].ToString(),
-                                Acceleration0To60Mph = reader["_acceleration_0_60_mph"].ToString(),
-                                Braking100To0 = reader["_braking_100_0"].ToString(),
-                                // Information
-                                Mass = reader["_mass"].ToString(),
-                                PowerWeightRatio = reader["_masspower_ratio"].ToString(),
-                                DealershipNameInIbiza = reader["_dealership_name_in_ibiza"].ToString(),
-                                DealershipNameInHawaii = reader["_dealership_name_in_hawaii"].ToString(),
-                                VehiclePrice = reader["_price"].ToString(),
-                                IsOwned = Convert.ToBoolean(reader["_is_owned"].ToString()),
-                                IsPurchasable = Convert.ToBoolean(reader["_is_purchasable"].ToString()),
-                                IsReward = Convert.ToBoolean(reader["_is_reward"].ToString()),
-                                HouseStoredNameIbiza = reader["_house_name_in_ibiza"].ToString(),
-                                HouseStoredNameHawaii = reader["_house_name_in_hawaii"].ToString(),
-                                VehicleUpgradeLevel = reader["_upgrade_level"].ToString()
-                            };
-                        }
-                    }
-                }
-            }
+            VehicleDetails vehicle = VehicleCatalogue.Read(connectionString, vehicleId);
             if (vehicle == null)
                 return null;
             canUpgrade = vehicle.CanUpgrade;
@@ -412,18 +340,6 @@ namespace TDU2_Track_Records
                 ? Visibility.Collapsed
                 : Visibility.Visible;
         }
-        public double ConvertToZeroToSixtyTime(double zeroToHundredKmhTime)
-        {
-            // Define the constants for the conversion
-            const double scaleFactor = 0.9656; // 60 mph / 100 km/h
-            const double exponent = 0.8; // Empirical constant for non-linear acceleration
-
-            // Apply the conversion formula
-            double zeroToSixtyMphTime = zeroToHundredKmhTime * Math.Pow(scaleFactor, exponent);
-
-            return Math.Round(zeroToSixtyMphTime, 2); // Round to 2 decimal places
-        }
-
         private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             if (e.ButtonState == MouseButtonState.Pressed)

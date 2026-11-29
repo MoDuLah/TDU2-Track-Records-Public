@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.SQLite;
 using System.Linq;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -51,7 +50,6 @@ namespace TDU2_Track_Records
         private (DateTime Written, DateTime Created, long Size)? _syncedSave;
         private DateTime _retrySaveAfter;
         private bool _windowClosed;
-        private string _loadedOdometerText = "";
         private bool _isWorkAreaMaximized;
         private Point? _titleBarPress;
         private Rect _normalWindowBounds;
@@ -153,7 +151,7 @@ namespace TDU2_Track_Records
             // bind ends here
             BindClassComboBox(combo_Class);
             RefreshRaceTypeComboBox();
-            calc_Total_Odometer();
+            RefreshTotalOdometer();
             HideBoxes();
 
         }
@@ -717,11 +715,9 @@ namespace TDU2_Track_Records
             ("@RestrictedVehicle", restrictedVehicleId ?? ""));
         }
 
-        public void RefreshGarageVehicleChoices(bool preserveOdometerDraft = false)
+        public void RefreshGarageVehicleChoices()
         {
             var previousVehicle = GetSelectedVehicleRow();
-            string draft = txt_odometer.Text;
-            bool hasDraft = draft != _loadedOdometerText;
             ComboBoxItem selectedClass = combo_Class.SelectedItem as ComboBoxItem;
             if (combo_Track.SelectedItem is DataRowView track)
             {
@@ -733,9 +729,8 @@ namespace TDU2_Track_Records
                 RestoreVehicleSelection(previousVehicle);
                 combo_Vehicle.IsEnabled = combo_Vehicle.Items.Count > 0;
             }
-            if (preserveOdometerDraft && hasDraft && SameVehicle(previousVehicle, GetSelectedVehicleRow()))
-                txt_odometer.Text = draft;
-            calc_Total_Odometer(focusField: !preserveOdometerDraft);
+            FetchAndDisplayVehicleData();
+            RefreshTotalOdometer();
         }
 
         private void InitializeSaveProfiles()
@@ -829,11 +824,8 @@ namespace TDU2_Track_Records
                 if (!file.Exists || stamp != (file.LastWriteTimeUtc, file.CreationTimeUtc, file.Length))
                     return;
 
-                GarageImportResult result = await Task.Run(() =>
-                    SaveGameGarageImport.NeedsSync(connectionString, profile.DataPath)
-                        ? SaveGameGarageImport.ImportLiveData(connectionString, profile.DataPath,
-                            activateProfile: false, requiredActiveProfile: profile.ProfileKey)
-                        : null);
+                GarageImportResult result = await SaveGameGarageImport.ImportLiveDataAsync(
+                    connectionString, profile.DataPath, requiredActiveProfile: profile.ProfileKey);
                 if (_windowClosed || !ReferenceEquals(profile, _liveSaveProfile))
                     return;
 
@@ -842,7 +834,7 @@ namespace TDU2_Track_Records
                 UpdateActiveProfileChrome(profile);
                 ActiveProfileText.ToolTip = $"DATA checked at {DateTime.Now:T}";
                 if (result?.GarageChanged == true)
-                    RefreshGarageVehicleChoices(preserveOdometerDraft: true);
+                    RefreshGarageVehicleChoices();
                 if (result != null)
                     RefreshSaveViews();
             }
@@ -919,7 +911,6 @@ namespace TDU2_Track_Records
         private void ClearVehicleDetails()
         {
             txt_odometer.Text = "";
-            _loadedOdometerText = "";
             txt_carPB.Text = "";
             txt_rRan.Text = "";
         }
@@ -932,16 +923,11 @@ namespace TDU2_Track_Records
         {
             bool imperial = MeasurementUnits.IsImperial;
             UpdateOdometerHeader();
-            bool hasDraft = txt_odometer.Text != _loadedOdometerText;
-            MeasurementUnits.ConvertDraft(txt_odometer, onemile, imperial);
-            _loadedOdometerText = hasDraft
-                ? MeasurementUnits.ConvertText(_loadedOdometerText, onemile, imperial)
-                : txt_odometer.Text;
+            FetchAndDisplayVehicleData();
             if (IsSelectedSpeedTrap())
             {
                 MeasurementUnits.ConvertDraft(PointsTextBlock, onemile, imperial);
                 rdc.Text = speed;
-                FetchAndDisplayVehicleData(refreshOdometer: false);
                 if (combo_Track.SelectedItem != null)
                     LoadTrackRecord();
             }
@@ -958,62 +944,34 @@ namespace TDU2_Track_Records
 
                 MinimumSpeedTextBlock.Text = GetDisplayMinimumSpeed();
             }
-            calc_Total_Odometer(focusField: false);
+            RefreshTotalOdometer();
         }
 
-        private void calc_Total_Odometer(bool focusField = true)
+        private void RefreshTotalOdometer()
         {
-            string odo = SI == "Metric" ? "_odometer_metric" : "_odometer_imperial";
-            string garageOdo = SI == "Metric" ? "odometer_metric" : "odometer_imperial";
-            string query = $@"
-                SELECT CASE
-                    WHEN EXISTS (
-                        SELECT 1 FROM garage_vehicles g
-                        JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
-                        WHERE g.is_present=1
-                    )
-                    THEN (
-                        SELECT SUM(g.{garageOdo}) FROM garage_vehicles g
-                        JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
-                        WHERE g.is_present=1
-                    )
-                    ELSE (SELECT SUM({odo}) FROM vehicles)
-                END;";
-
+            string column = MeasurementUnits.IsImperial ? "odometer_imperial" : "odometer_metric";
+            string sql = $@"
+                SELECT CASE WHEN MIN(g.odometer_from_save)=1 THEN SUM(g.{column}) END
+                FROM garage_vehicles g JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
+                WHERE g.is_present=1;";
             try
             {
-                using (var dbConn = new SQLiteConnection(connectionString))
+                using (var connection = new SQLiteConnection(connectionString))
+                using (var command = new SQLiteCommand(sql, connection))
                 {
-                    dbConn.Open();
-                    using (var dbCmd = new SQLiteCommand(query, dbConn))
-                    {
-                        using (var reader = dbCmd.ExecuteReader())
-                        {
-                            if (reader.Read())
-                            {
-                                double value = reader.IsDBNull(0) ? 0 : Convert.ToDouble(reader[0]);
-                                Total_Odometer.Text = value.ToString("F2", CultureInfo.CurrentCulture);
-                                total_distance_unit.Visibility = Visibility.Visible;
-                            }
-                        }
-                    }
+                    connection.Open();
+                    object mileage = command.ExecuteScalar();
+                    bool available = mileage != null && mileage != DBNull.Value;
+                    Total_Odometer.Text = available ? Convert.ToDouble(mileage).ToString("F2", CultureInfo.CurrentCulture) : "—";
+                    total_distance_unit.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
-            catch (Exception ex)
+            catch (SQLiteException ex)
             {
-                AppNotice.Show(this, "Error: " + ex);
-            }
-            finally
-            {
-                if (focusField)
-                {
-                    if (keep.IsChecked == true)
-                        txt_odometer.Focus();
-                    else
-                        combo_Track.Focus();
-                }
+                AppNotice.Show(this, $"Could not read save mileage.\n{ex.Message}");
             }
         }
+
         private void SetComboBoxSource(ComboBox comboBox, DataSet dataSet, string displayMemberPath, string selectedValuePath)
         {
             if (dataSet.Tables.Count > 0)
@@ -1047,11 +1005,6 @@ namespace TDU2_Track_Records
         }
 
         // GotFocus event handler
-        private void TextBox_GotFocus(object sender, RoutedEventArgs e)
-        {
-            FextBox_GotFocus((TextBox)sender);
-        }
-
         private void FextBox_GotFocus(TextBox textBox)
         {
             // Clear the "00" value when the text box gains focus
@@ -1139,11 +1092,6 @@ namespace TDU2_Track_Records
         }
 
         // Handler to ensure only numbers are accepted
-        private void PreviewNoDecInput(object sender, TextCompositionEventArgs e)
-        {
-            e.Handled = !IsTextAllowed(e.Text);
-        }
-
         private bool IsTextAllowed(string text)
         {
             // Check if the input is numeric
@@ -1399,13 +1347,6 @@ namespace TDU2_Track_Records
                 bool isScoreBased = EventCatalog.IsScoreBasedRaceType(raceType);
                 bool usesTimeResult = !isSpeedTrap && !isScoreBased;
 
-                if (!TryParseNumber(txt_odometer.Text, out double enteredOdometer) || enteredOdometer < 0)
-                {
-                    AppNotice.Show(this, "Enter a valid non-negative vehicle odometer before saving.", "Invalid odometer");
-                    txt_odometer.Focus();
-                    return;
-                }
-
                 double? score = null;
                 double averageSpeed = 0;
                 string totalTime = "N/A";
@@ -1421,7 +1362,8 @@ namespace TDU2_Track_Records
                 }
                 else if (isScoreBased)
                 {
-                    if (!TryParseNumber(PointsTextBlock.Text, out double enteredScore))
+                    if (!MeasurementUnits.TryParse(PointsTextBlock.Text, out double enteredScore,
+                        NumberStyles.Float | NumberStyles.AllowThousands))
                     {
                         AppNotice.Show(this, "Enter a valid points score before saving this event.", "Invalid score");
                         return;
@@ -1444,8 +1386,6 @@ namespace TDU2_Track_Records
                         averageLap = EventCatalog.FormatRaceTime(totalSeconds / laps);
                 }
 
-                double metricOdometer = Math.Round(MeasurementUnits.DraftToMetric(txt_odometer, enteredOdometer, onemile), 2);
-                double imperialOdometer = Math.Round(SI == "Metric" ? enteredOdometer * onemile : enteredOdometer, 2);
                 double metricAverageSpeed = SI == "Metric" ? averageSpeed : Math.Round(averageSpeed / onemile, 2);
                 double imperialAverageSpeed = SI == "Metric" ? Math.Round(averageSpeed * onemile, 2) : averageSpeed;
                 if (isSpeedTrap)
@@ -1454,7 +1394,6 @@ namespace TDU2_Track_Records
                     metricAverageSpeed = Math.Round(metric, 2);
                     imperialAverageSpeed = Math.Round(metric * onemile, 2);
                 }
-                string odometerColumn = SI == "Metric" ? "_odometer_metric" : "_odometer_imperial";
 
                 using (var dbConn = new SQLiteConnection(connectionString))
                 {
@@ -1502,57 +1441,20 @@ namespace TDU2_Track_Records
                         if (usesTimeResult)
                             EventCatalog.RefreshTimedBests(dbConn, transaction, trackId, carClass);
 
-                        if (garageVehicleId.HasValue)
+                        const string vehicleQuery = @"
+                            UPDATE vehicles SET _races_ran = COALESCE(_races_ran, 0) + 1
+                            WHERE id = @VehicleId
+                              AND (@GarageId IS NULL OR EXISTS (
+                                  SELECT 1 FROM garage_vehicles g
+                                  JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
+                                  WHERE g.id=@GarageId AND g.vehicle_id=vehicles.id AND g.is_present=1
+                              ));";
+                        using (var vehicleCommand = new SQLiteCommand(vehicleQuery, dbConn, transaction))
                         {
-                            const string garageQuery = @"
-                                UPDATE garage_vehicles
-                                SET odometer_metric=@MetricOdometer,
-                                    odometer_imperial=@ImperialOdometer
-                                WHERE id=@GarageVehicleId AND is_present=1;";
-                            using (var garageCommand = new SQLiteCommand(garageQuery, dbConn, transaction))
-                            {
-                                garageCommand.Parameters.AddWithValue("@MetricOdometer", metricOdometer);
-                                garageCommand.Parameters.AddWithValue("@ImperialOdometer", imperialOdometer);
-                                garageCommand.Parameters.AddWithValue("@GarageVehicleId", garageVehicleId.Value);
-                                if (garageCommand.ExecuteNonQuery() != 1)
-                                    throw new InvalidOperationException("The selected garage car no longer exists in the active import.");
-                            }
-
-                            const string aggregateQuery = @"
-                                UPDATE vehicles
-                                SET _odometer_metric=(
-                                        SELECT SUM(g.odometer_metric) FROM garage_vehicles g
-                                        JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
-                                        WHERE g.vehicle_id=vehicles.id AND g.is_present=1),
-                                    _odometer_imperial=(
-                                        SELECT SUM(g.odometer_imperial) FROM garage_vehicles g
-                                        JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
-                                        WHERE g.vehicle_id=vehicles.id AND g.is_present=1),
-                                    _races_ran=COALESCE(_races_ran, 0) + 1
-                                WHERE id=(SELECT vehicle_id FROM garage_vehicles WHERE id=@GarageVehicleId);";
-                            using (var aggregateCommand = new SQLiteCommand(aggregateQuery, dbConn, transaction))
-                            {
-                                aggregateCommand.Parameters.AddWithValue("@GarageVehicleId", garageVehicleId.Value);
-                                if (aggregateCommand.ExecuteNonQuery() != 1)
-                                    throw new InvalidOperationException("The selected garage car has no matching catalogue vehicle.");
-                            }
-                        }
-                        else
-                        {
-                            const string vehicleQuery = @"
-                                UPDATE vehicles
-                                SET _odometer_metric = @MetricOdometer,
-                                    _odometer_imperial = @ImperialOdometer,
-                                    _races_ran = COALESCE(_races_ran, 0) + 1
-                                WHERE _vehicle_name = @VehicleName;";
-                            using (var vehicleCommand = new SQLiteCommand(vehicleQuery, dbConn, transaction))
-                            {
-                                vehicleCommand.Parameters.AddWithValue("@MetricOdometer", metricOdometer);
-                                vehicleCommand.Parameters.AddWithValue("@ImperialOdometer", imperialOdometer);
-                                vehicleCommand.Parameters.AddWithValue("@VehicleName", vehicleName);
-                                if (vehicleCommand.ExecuteNonQuery() != 1)
-                                    throw new InvalidOperationException("The selected vehicle no longer exists in the database.");
-                            }
+                            vehicleCommand.Parameters.AddWithValue("@VehicleId", GetSelectedVehicleRow()["id"]);
+                            vehicleCommand.Parameters.AddWithValue("@GarageId", (object)garageVehicleId ?? DBNull.Value);
+                            if (vehicleCommand.ExecuteNonQuery() != 1)
+                                throw new InvalidOperationException("The selected vehicle is no longer available.");
                         }
 
                         transaction.Commit();
@@ -1572,13 +1474,6 @@ namespace TDU2_Track_Records
                     : $"The race could not be saved. No database changes were made.\n\n{ex.Message}";
                 AppNotice.Show(this, message, databaseSaved ? "Refresh failed" : "Save failed", persistent: true);
             }
-        }
-
-        private static bool TryParseNumber(string text, out double value)
-        {
-            NumberStyles styles = NumberStyles.Float | NumberStyles.AllowThousands;
-            return double.TryParse(text, styles, CultureInfo.CurrentCulture, out value) ||
-                   double.TryParse(text, styles, CultureInfo.InvariantCulture, out value);
         }
 
         private static bool TryParseTimePart(string text, out int value)
@@ -1647,7 +1542,8 @@ namespace TDU2_Track_Records
                 ResetAllFields();
             }
 
-            calc_Total_Odometer(focusField: !retrySameCar);
+            if (!retrySameCar)
+                combo_Track.Focus();
             if (retrySameCar)
                 (usesTimeResult ? Race_Min : PointsTextBlock).Focus();
             isCalculated = 0;
@@ -1840,7 +1736,7 @@ namespace TDU2_Track_Records
             EventCatalog.IsSpeedTrap((combo_Type.SelectedItem as ComboBoxItem)?.Value);
 
         // Fetches and displays vehicle data based on the selected track and vehicle.
-        private void FetchAndDisplayVehicleData(bool refreshOdometer = true)
+        private void FetchAndDisplayVehicleData()
         {
             DataRowView vehicle = GetSelectedVehicleRow();
             if (vehicle == null)
@@ -1854,25 +1750,25 @@ namespace TDU2_Track_Records
             string vehicleName = GetSelectedVehicleName();
             long? garageVehicleId = GetSelectedGarageVehicleId();
             int? trackId = combo_Track.SelectedItem == null ? (int?)null : GetSelectedTrackId();
-            string odoColumn = SI == "Metric" ? "_odometer_metric" : "_odometer_imperial";
             string garageOdoColumn = SI == "Metric" ? "odometer_metric" : "odometer_imperial";
             bool speedTrap = IsSelectedSpeedTrap();
             string personalBest = speedTrap
                 ? $"MAX(CASE WHEN score IS NULL THEN {EventCatalog.AverageSpeedColumn} END)"
-                : "MIN(Total_Time)";
+                : $"(SELECT TRIM(r.Total_Time) FROM vehicle_runs r WHERE {EventCatalog.TimedRecordFilter} " +
+                  $"ORDER BY {EventCatalog.TimedBestOrder} LIMIT 1)";
 
             string query = $@"
                 WITH vehicle_runs AS (
-                    SELECT Total_Time, Average_Speed_Metric, Average_Speed_Imperial, score
+                    SELECT id, Total_Time, Average_Speed_Metric, Average_Speed_Imperial, score
                     FROM records
                     WHERE trackId=@TrackId AND conditions=@Conditions AND (@Orientation IS NULL OR orientation=@Orientation)
                       AND ((@GarageVehicleId IS NOT NULL AND garageVehicleId=@GarageVehicleId)
                            OR (garageVehicleId IS NULL AND carName=@VehicleName))
                 )
-                SELECT CASE WHEN @GarageVehicleId IS NULL
-                            THEN (SELECT {odoColumn} FROM vehicles WHERE id=@VehicleId)
-                            ELSE (SELECT {garageOdoColumn} FROM garage_vehicles WHERE id=@GarageVehicleId)
-                       END, {personalBest}, COUNT(*), MAX(score)
+                SELECT (SELECT g.{garageOdoColumn} FROM garage_vehicles g
+                        JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
+                        WHERE g.id=@GarageVehicleId AND g.is_present=1 AND g.odometer_from_save=1),
+                       {personalBest}, COUNT(*), MAX(score)
                 FROM vehicle_runs;";
 
             try
@@ -1884,7 +1780,6 @@ namespace TDU2_Track_Records
                     using (var dbCmd = new SQLiteCommand(query, dbConn))
                     {
                         // Adding parameters to the query
-                        dbCmd.Parameters.AddWithValue("@VehicleId", vehicle["id"]);
                         dbCmd.Parameters.AddWithValue("@VehicleName", vehicleName);
                         dbCmd.Parameters.AddWithValue("@GarageVehicleId",
                             garageVehicleId.HasValue ? (object)garageVehicleId.Value : DBNull.Value);
@@ -1896,12 +1791,8 @@ namespace TDU2_Track_Records
                         {
                             if (reader.Read())
                             {
-                                if (refreshOdometer)
-                                {
-                                    double value = reader.IsDBNull(0) ? 0 : Convert.ToDouble(reader[0], CultureInfo.InvariantCulture);
-                                    txt_odometer.Text = value.ToString("F2", CultureInfo.CurrentCulture);
-                                    _loadedOdometerText = txt_odometer.Text;
-                                }
+                                txt_odometer.Text = reader.IsDBNull(0) ? "—" :
+                                    Convert.ToDouble(reader[0], CultureInfo.InvariantCulture).ToString("F2", CultureInfo.CurrentCulture);
 
                                 if (!trackId.HasValue)
                                     txt_carPB.Text = "";
@@ -2065,10 +1956,6 @@ namespace TDU2_Track_Records
         }
 
         // Replace commas with dots when the TextBox loses focus (e.g., for numerical input)
-        private void Txt_odometer_LostFocus(object sender, RoutedEventArgs e)
-        {
-            txt_odometer.Text = txt_odometer.Text.Replace(",", ".");
-        }
 
         public int RemoveIndex { get; private set; }
 
@@ -2076,110 +1963,34 @@ namespace TDU2_Track_Records
         private static readonly Regex _regexNoDec = new Regex("[^0-9]+"); // Allows only numeric characters (no decimals)
 
         // Check if the input text is allowed without decimal points
-        private static bool IsDecAllowed(string text)
-        {
-            return !_regexNoDec.IsMatch(text);
-        }
-
-        private void Border_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-        {
-            if (e.ButtonState == MouseButtonState.Pressed)
-            {
-                this.DragMove();
-            }
-        }
         private void Btn_TrackInfo_Click(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
-            if (combo_Track.SelectedIndex == -1)
+            if (!(combo_Track.SelectedItem is DataRowView track))
             {
-                AppNotice.Show(this, "No Track Selected", "Error");
+                AppNotice.Show(this, "Select a track to see its records.", "Track records");
                 return;
             }
 
-
             int trackId = GetSelectedTrackId();
-
-            using (var dbConn = new SQLiteConnection(connectionString))
+            try
             {
-                dbConn.Open();
-                try
+                int totalRuns;
+                using (var connection = new SQLiteConnection(connectionString))
+                using (var command = new SQLiteCommand("SELECT COALESCE(Runs, 0) FROM tracks WHERE id=@TrackId;", connection))
                 {
-                    // Query to fetch the track name and total runs for the selected track
-                    string trackQuery = "SELECT Name, Runs FROM tracks WHERE Id = @TrackId";
-                    string trackName = ((DataRowView)combo_Track.SelectedItem)["Name"].ToString();
-                    int totalRuns = 0;
-
-                    using (var dbCmd = new SQLiteCommand(trackQuery, dbConn))
-                    {
-                        dbCmd.Parameters.AddWithValue("@TrackId", trackId);
-                        using (var reader = dbCmd.ExecuteReader())
-                        {
-                            if (reader.Read())
-                            {
-                                trackName = reader.GetString(0); // Track Name
-                                totalRuns = reader.GetInt32(1);  // Total Runs
-                            }
-                        }
-                    }
-
-                    // Query to fetch the fastest times by car class
-                    string recordsQuery = @"
-                SELECT 
-                    r.carClass, 
-                    r.carName, 
-                    MIN(r.Total_Time) AS Fastest_Time
-                FROM 
-                    records r
-                WHERE 
-                    r.trackId = @TrackId
-                    AND r.carClass IN ('A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 
-                                       'B1', 'B2', 'B3', 'B4', 
-                                       'C1', 'C2', 'C3', 'C4', 
-                                       'mA1', 'mA2')
-                GROUP BY 
-                    r.carClass
-                ORDER BY 
-                    r.carClass, Fastest_Time";
-
-                    using (var dbCmd = new SQLiteCommand(recordsQuery, dbConn))
-                    {
-                        dbCmd.Parameters.AddWithValue("@TrackId", trackId);
-
-                        using (var reader = dbCmd.ExecuteReader())
-                        {
-                            // Prepare a StringBuilder to collect the track info and lap records
-                            var sb = new StringBuilder();
-                            sb.AppendLine($"Track Name: {trackName}")
-                              .AppendLine($"Total Runs: {totalRuns}")
-                              .AppendLine("-----------------");
-
-                            // Loop through each record and append the car class and the fastest time
-                            while (reader.Read())
-                            {
-                                int x = 0;
-                                string carClass = reader.GetString(0); // Car class (A1, A2, etc.)
-                                string carName = reader.GetString(1);  // Car name
-
-                                // Fastest time is treated as a string in the format "mm:ss.ms"
-                                string fastestTime = reader.IsDBNull(2) ? "No Record Yet" : reader.GetString(2);
-
-                                if (x > 0) { sb.AppendLine("-----------------"); }
-                                sb.AppendLine($"{carClass} - {carName} - {fastestTime}")
-                                  .AppendLine("-----------------");
-                                x++;
-                            }
-
-                            // Display the result in a message box
-                            AppNotice.Show(this, sb.ToString(), "Track Records");
-                        }
-                    }
+                    connection.Open();
+                    command.Parameters.AddWithValue("@TrackId", trackId);
+                    totalRuns = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
                 }
-                catch (Exception ex)
-                {
-                    // Error handling if the query fails
-                    AppNotice.Show(this, "Error: " + ex.ToString());
-                }
+
+                var bests = EventCatalog.ReadEventBests(connectionString, trackId, track["RaceType"].ToString());
+                string results = bests.ByClass.Count == 0 ? bests.Overall ?? "No records yet." : string.Join("\n", bests.ByClass);
+                AppNotice.Show(this, $"Track Name: {track["Name"]}\nTotal Runs: {totalRuns}\n\n{results}", "Track Records");
+            }
+            catch (SQLiteException ex)
+            {
+                AppNotice.Show(this, ex.Message, "Track records could not be loaded");
             }
         }
 
@@ -2246,53 +2057,6 @@ namespace TDU2_Track_Records
             {
                 cb_orientation.IsChecked = false;
             }
-        }
-        private void txt_odometer_PreviewTextInput(object sender, TextCompositionEventArgs e)
-        {
-            var textBox = sender as TextBox;
-            string newText = textBox.Text.Insert(textBox.CaretIndex, e.Text);
-            e.Handled = !IsOdoTextAllowed(newText);
-        }
-        private void txt_odometer_PreviewKeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.Space)
-            {
-                e.Handled = true;
-            }
-        }
-        private void txt_odometer_TextChanged(object sender, TextChangedEventArgs e)
-        {
-            if (!(sender is TextBox textBox))
-                return;
-
-            if (textBox.Text.Contains('.'))
-            {
-                int dotIndex = textBox.Text.IndexOf('.');
-                if (textBox.Text.Length - dotIndex - 1 > 2)
-                {
-                    textBox.Text = textBox.Text.Substring(0, dotIndex + 3);
-                    textBox.CaretIndex = textBox.Text.Length;
-                }
-            }
-        }
-
-        private static bool IsOdoTextAllowed(string text)
-        {
-            // Check for multiple dots
-            if (text.Count(c => c == '.') > 1)
-            {
-                return false;
-            }
-
-            // Allow up to two digits after the decimal point.
-            int dotIndex = text.IndexOf('.');
-            if (dotIndex != -1 && text.Length - dotIndex - 1 > 2)
-            {
-                return false;
-            }
-
-            // Allow only digits and dot
-            return text.All(c => char.IsDigit(c) || c == '.');
         }
         private void RunRetention_Checked(object sender, RoutedEventArgs e)
         {

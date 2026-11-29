@@ -269,7 +269,8 @@ namespace TDU2_Track_Records
             }
         }
 
-        private const string TimedBestOrder = @"
+        internal const string TimedRecordFilter = "TRIM(r.Total_Time) COLLATE NOCASE NOT IN ('', 'N/A')";
+        internal const string TimedBestOrder = @"
             CAST(r.Total_Time AS INTEGER),
             CAST(SUBSTR(r.Total_Time, INSTR(r.Total_Time, ':') + 1) AS REAL),
             r.id";
@@ -280,7 +281,7 @@ namespace TDU2_Track_Records
             bool scored = IsScoreBasedRaceType(raceType);
             bool speedTrap = IsSpeedTrap(raceType);
             string result = scored ? "r.score" : "TRIM(r.Total_Time)";
-            string filter = scored ? "r.score IS NOT NULL" : LapDataAccess.TimedRecordFilter;
+            string filter = scored ? "r.score IS NOT NULL" : TimedRecordFilter;
             string order = scored ? "r.score DESC, r.id" : TimedBestOrder;
             if (speedTrap)
             {
@@ -329,7 +330,7 @@ namespace TDU2_Track_Records
                 SELECT r.trackId, UPPER(TRIM(r.carClass)), r.carName || ' - ' || TRIM(r.Total_Time)
                 FROM records r
                 JOIN tracks t ON t.id = r.trackId
-                WHERE " + LapDataAccess.TimedRecordFilter + @"
+                WHERE " + TimedRecordFilter + @"
                 ORDER BY r.trackId, " + TimedBestOrder;
             var bests = new Dictionary<(int TrackId, string Column), string>();
             using (var command = new SQLiteCommand(sql, connection, transaction))
@@ -385,7 +386,7 @@ namespace TDU2_Track_Records
                 SELECT r.carName, TRIM(r.Total_Time), COALESCE(r.conditions, 0), COALESCE(r.orientation, 0)
                 FROM records r
                 WHERE r.trackId = @TrackId AND (@Class = '' OR TRIM(r.carClass) = @Class COLLATE NOCASE)
-                  AND " + LapDataAccess.TimedRecordFilter + @"
+                  AND " + TimedRecordFilter + @"
                 ORDER BY " + TimedBestOrder + " LIMIT 1;";
             using (var command = new SQLiteCommand(sql, connection, transaction))
             {

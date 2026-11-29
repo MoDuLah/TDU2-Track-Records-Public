@@ -123,6 +123,8 @@
       <DependentUpon>PowerLapBoard.xaml</DependentUpon>
     </Compile>
     <Compile Include="VehicleImagePreview.cs" />
+    <Compile Include="VehicleCatalogue.cs" />
+    <Compile Include="VehicleListingCard.cs" />
     <Compile Include="VehicleClassIconConverter.cs" />
     <Compile Include="DealershipStock.cs" />
     <Compile Include="ThemeManager.cs" />
@@ -133,7 +135,6 @@
     <Compile Include="Classes\ByteArrayToImageSourceConverter.cs" />
     <Compile Include="Classes\Points.cs" />
     <Compile Include="Classes\StringToDoubleConverter.cs" />
-    <Compile Include="Classes\DVLA.cs" />
     <Compile Include="dealerships.xaml.cs">
       <DependentUpon>dealerships.xaml</DependentUpon>
     </Compile>
@@ -144,22 +145,15 @@
     <Compile Include="LapInputWindow.xaml.cs">
       <DependentUpon>LapInputWindow.xaml</DependentUpon>
     </Compile>
-    <Compile Include="Model\Lap.cs" />
-    <Compile Include="Model\VehicleModel.cs" />
     <Compile Include="ObjectivesWindow.xaml.cs">
       <DependentUpon>ObjectivesWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="powerlap.xaml.cs">
       <DependentUpon>powerlap.xaml</DependentUpon>
     </Compile>
-    <Compile Include="SubCategoryCard.xaml.cs">
-      <DependentUpon>SubCategoryCard.xaml</DependentUpon>
-    </Compile>
-    <Compile Include="Vehicled.cs" />
     <Compile Include="vehicleCard.xaml.cs">
       <DependentUpon>vehicleCard.xaml</DependentUpon>
     </Compile>
-    <Compile Include="ViewModels\RaceDataViewModel.cs" />
     <Compile Include="SettingsWindow.xaml.cs">
       <DependentUpon>SettingsWindow.xaml</DependentUpon>
     </Compile>
@@ -171,8 +165,6 @@
     <Compile Include="UnitConverter.cs" />
     <Compile Include="MeasurementUnits.cs" />
     <Compile Include="VehicleDetails.cs" />
-    <Compile Include="ViewModels\powerlapViewModel.cs" />
-    <Compile Include="ViewModels\vehicleCardViewModel.cs" />
     <Page Include="CircularProgressBar.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
@@ -214,10 +206,6 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="SettingsWindow.xaml">
-      <SubType>Designer</SubType>
-      <Generator>MSBuild:Compile</Generator>
-    </Page>
-    <Page Include="SubCategoryCard.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>

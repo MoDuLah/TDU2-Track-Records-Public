@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Data.SQLite;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Media;
 using TDU2_Track_Records.Classes;
 
@@ -12,6 +15,8 @@ namespace TDU2_Track_Records
     {
         private readonly string connectionString;
         private readonly string searchSql;
+        private readonly Dictionary<int, Task<ImageSource>> thumbnails = new Dictionary<int, Task<ImageSource>>();
+        private readonly SemaphoreSlim thumbnailWorkers = new SemaphoreSlim(2);
         internal IReadOnlyList<string> SlotColumns { get; }
 
         internal DealershipStock(string connectionString)
@@ -35,8 +40,7 @@ namespace TDU2_Track_Records
                     SELECT DISTINCT Island, Name, CAST(VehicleId AS INTEGER) AS VehicleId
                     FROM stock WHERE Island IN ('Ibiza', 'Hawaii', 'Casino') AND TRIM(Name) <> ''
                 )
-                SELECT v.id, v._vehicle_name, v._vehiclecategory_name, v._price,
-                       CAST(v._vehicle_image AS BLOB) AS Photo, l.Name, l.Island
+                SELECT v.id, v._vehicle_name, v._vehiclecategory_name, v._price, l.Name, l.Island
                 FROM locations l JOIN vehicles v ON v.id = l.VehicleId
                 WHERE INSTR(LOWER(v._vehicle_name), LOWER(@Search)) > 0
                    OR INSTR(LOWER(v._brand_name), LOWER(@Search)) > 0
@@ -50,7 +54,6 @@ namespace TDU2_Track_Records
             if (SlotColumns.Count == 0)
                 return results;
 
-            var converter = new ByteArrayToImageSourceConverter();
             using (var connection = new SQLiteConnection(connectionString))
             using (var command = new SQLiteCommand(searchSql, connection))
             {
@@ -60,12 +63,9 @@ namespace TDU2_Track_Records
                 {
                     while (reader.Read())
                     {
-                        int vehicleId = Convert.ToInt32(reader["id"]);
-                        ImageSource photo = ByteArrayToImageSourceConverter.ReadVehiclePhoto(vehicleId) ??
-                            converter.Convert(reader["Photo"], typeof(ImageSource), null, null) as ImageSource;
                         results.Add(new DealershipSearchResult
                         {
-                            Thumbnail = photo,
+                            VehicleId = Convert.ToInt32(reader["id"]),
                             CarName = reader["_vehicle_name"].ToString(),
                             VehicleClass = reader["_vehiclecategory_name"].ToString(),
                             Price = decimal.TryParse(reader["_price"].ToString(), out decimal price) ? "$" + price.ToString("N0") : "—",
@@ -77,11 +77,63 @@ namespace TDU2_Track_Records
             }
             return results;
         }
+
+        internal Task<ImageSource> LoadThumbnailAsync(int id)
+        {
+            lock (thumbnails)
+            {
+                if (!thumbnails.TryGetValue(id, out var thumbnail))
+                    thumbnails[id] = thumbnail = DecodeThumbnailAsync(id);
+                return thumbnail;
+            }
+        }
+
+        private async Task<ImageSource> DecodeThumbnailAsync(int id)
+        {
+            await thumbnailWorkers.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                return await Task.Run(() => LoadPhoto(id, 192)).ConfigureAwait(false);
+            }
+            finally
+            {
+                thumbnailWorkers.Release();
+            }
+        }
+
+        internal ImageSource LoadPhoto(int id, int pixelWidth = 0)
+        {
+            var customPhoto = ByteArrayToImageSourceConverter.ReadVehiclePhoto(id, pixelWidth == 0 ? 1024 : pixelWidth);
+            if (customPhoto != null)
+                return customPhoto;
+
+            const string sql = "SELECT CAST(_vehicle_image AS BLOB) FROM vehicles WHERE id=@Id;";
+            using (var connection = new SQLiteConnection(connectionString))
+            using (var command = new SQLiteCommand(sql, connection))
+            {
+                connection.Open();
+                command.Parameters.AddWithValue("@Id", id);
+                return ByteArrayToImageSourceConverter.DecodePhoto(command.ExecuteScalar() as byte[], pixelWidth);
+            }
+        }
     }
 
-    internal sealed class DealershipSearchResult
+    internal sealed class DealershipSearchResult : INotifyPropertyChanged
     {
-        public ImageSource Thumbnail { get; set; }
+        private ImageSource thumbnail;
+        public event PropertyChangedEventHandler PropertyChanged;
+        public int VehicleId { get; set; }
+        public ImageSource Thumbnail
+        {
+            get => thumbnail;
+            set
+            {
+                if (ReferenceEquals(thumbnail, value))
+                    return;
+                thumbnail = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Thumbnail)));
+            }
+        }
         public string CarName { get; set; }
         public string VehicleClass { get; set; }
         public string Price { get; set; }

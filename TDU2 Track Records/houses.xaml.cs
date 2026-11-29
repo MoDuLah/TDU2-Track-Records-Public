@@ -38,6 +38,7 @@ namespace TDU2_Track_Records
         private readonly LocationMenu locationMenu;
         private string vehicleSearch = string.Empty;
         private bool suppressVehicleSearchChange;
+        private int garageColumns;
         private const string OwnedHouseSource = @"
             FROM houses h LEFT JOIN save_profiles p ON p.is_active=1
             WHERE CASE WHEN p.profile_key IS NOT NULL THEN EXISTS (
@@ -53,8 +54,14 @@ namespace TDU2_Track_Records
         public houses()
         {
             InitializeComponent();
+            UpdateGarageColumns(0);
+            VehiclesScrollViewer.SizeChanged += (sender, e) =>
+            {
+                if (e.WidthChanged && e.NewSize.Width > 0)
+                    UpdateGarageColumns(e.NewSize.Width);
+            };
             locationMenu = new LocationMenu(LocationMenus, LocationSearchBox, LocationCountText,
-                new List<LocationMenu.Location>(), "OWNED HOMES", ShowLocation);
+                new List<LocationMenu.Location>(), "GARAGES", ShowLocation);
             RefreshSaveOwnership();
         }
 
@@ -74,7 +81,7 @@ namespace TDU2_Track_Records
             HouseName.Visibility = hasLocation ? Visibility.Visible : Visibility.Collapsed;
             VehiclesScrollViewer.Visibility = HouseName.Visibility;
             if (!hasLocation)
-                VehiclesStackPanel.Children.Clear();
+                ClearGarageCards();
             VehiclesScrollViewer.ScrollToTop();
         }
 
@@ -142,14 +149,14 @@ namespace TDU2_Track_Records
                         string house = reader["house_name"] == DBNull.Value ? "Unmapped garage" : reader["house_name"].ToString();
                         string island = reader["house_island"] == DBNull.Value ? string.Empty : reader["house_island"].ToString();
                         byte[] imageBytes = reader["vehicle_image"] == DBNull.Value ? null : (byte[])reader["vehicle_image"];
-                        BitmapImage customPhoto = ByteArrayToImageSourceConverter.ReadVehiclePhoto(vehicleId);
 
                         results.Add(new GarageSearchResult
                         {
                             Number = results.Count + 1,
                             VehicleId = vehicleId,
                             GarageVehicleId = Convert.ToInt64(reader["garage_vehicle_id"]),
-                            Thumbnail = customPhoto ?? LoadImage(imageBytes),
+                            Thumbnail = ByteArrayToImageSourceConverter.LoadCataloguePhoto(vehicleId, imageBytes,
+                                "pack://application:,,,/Images/houses/placeholder.png", pixelWidth: 300),
                             UpgradeImage = new BitmapImage(new Uri($"/Images/vehicleCard/Tune{displayedLevel}.png", UriKind.Relative)),
                             UpgradeSummary = summary,
                             Brand = reader["_brand_name"].ToString(),
@@ -282,7 +289,7 @@ namespace TDU2_Track_Records
 
         private bool LoadVehicles(string houseNameSelection)
         {
-            VehiclesStackPanel.Children.Clear();
+            ClearGarageCards();
             int slotIndex = 0;
             string island = locationMenu.Selected.Island;
 
@@ -305,7 +312,6 @@ namespace TDU2_Track_Records
                             HousePrice.Text = "$" + Convert.ToInt32(reader["Price"]).ToString("N0");
                             int houseMaxSlot = Convert.ToInt32(reader["Slots"]);
                             HouseMaxSlots.Text = houseMaxSlot.ToString();
-                            HouseOwned.Text = "Yes";
 
                             // Load house image from file system
                             string houseName = reader["Name"].ToString().ToLower();
@@ -331,7 +337,7 @@ namespace TDU2_Track_Records
 
                                 if (!string.IsNullOrEmpty(vehicleId))
                                 {
-                                    var vehicle = GetVehicleDetails(vehicleId);
+                                    var vehicle = VehicleCatalogue.Read(connectionString, vehicleId);
                                     if (vehicle != null)
                                         AddVehicleToUI(vehicle, slotIndex);
                                 }
@@ -348,7 +354,9 @@ namespace TDU2_Track_Records
         private void LoadSaveGarage(SQLiteConnection connection, string profile, int houseId, int capacity)
         {
             const string sql = @"
-                SELECT g.id, g.vehicle_id, g.garage_slot, g.odometer_metric, g.odometer_imperial,
+                SELECT g.id, g.vehicle_id, g.garage_slot,
+                       CASE WHEN g.odometer_from_save=1 THEN g.odometer_metric END AS odometer_metric,
+                       CASE WHEN g.odometer_from_save=1 THEN g.odometer_imperial END AS odometer_imperial,
                        g.acceleration_upgrade, g.top_speed_upgrade, g.braking_upgrade
                 FROM garage_vehicles g JOIN garage_house_mappings m ON m.house_hash=g.house_hash
                 WHERE g.profile_key=@Profile AND m.house_id=@House AND g.is_present=1
@@ -364,14 +372,17 @@ namespace TDU2_Track_Records
                     {
                         int slot = Convert.ToInt32(reader["garage_slot"]) - 1;
                         occupied.Add(slot);
-                        var vehicle = GetVehicleDetails(reader["vehicle_id"].ToString());
+                        var vehicle = VehicleCatalogue.Read(connectionString, reader["vehicle_id"]);
                         if (vehicle == null)
                         {
                             AddSaveSlotLabel(slot, $"SLOT {slot + 1:00} · VEHICLE NOT IN CATALOGUE");
                             continue;
                         }
-                        vehicle.VehicleOdometerMetric = Convert.ToDouble(reader["odometer_metric"]);
-                        vehicle.VehicleOdometerImperial = Convert.ToDouble(reader["odometer_imperial"]);
+                        if (reader["odometer_metric"] != DBNull.Value)
+                        {
+                            vehicle.VehicleOdometerMetric = Convert.ToDouble(reader["odometer_metric"]);
+                            vehicle.VehicleOdometerImperial = Convert.ToDouble(reader["odometer_imperial"]);
+                        }
                         vehicle.GarageVehicleId = Convert.ToInt64(reader["id"]);
                         vehicle.AccelerationUpgrade = ReadNullableInt(reader, "acceleration_upgrade");
                         vehicle.TopSpeedUpgrade = ReadNullableInt(reader, "top_speed_upgrade");
@@ -401,18 +412,20 @@ namespace TDU2_Track_Records
                 return "STAGE UNKNOWN";
             if (vehicle.AccelerationUpgrade == vehicle.TopSpeedUpgrade && vehicle.TopSpeedUpgrade == vehicle.BrakingUpgrade)
                 return "STAGE " + vehicle.AccelerationUpgrade.Value;
-            return $"TUNE A{vehicle.AccelerationUpgrade} / S{vehicle.TopSpeedUpgrade} / B{vehicle.BrakingUpgrade}";
+            return $"A{vehicle.AccelerationUpgrade} / S{vehicle.TopSpeedUpgrade} / B{vehicle.BrakingUpgrade}";
         }
 
         private static void ApplyGarageUpgradeStats(VehicleDetails vehicle)
         {
             double[] accelerationFactors = { 1.0, 0.98, 0.96, 0.94, 0.92 };
             double[] maxSpeedFactors = { 1.0, 1.02, 1.04, 1.06, 1.08 };
-            if (vehicle.AccelerationUpgrade.HasValue &&
-                MeasurementUnits.TryParse(vehicle.Acceleration0To100Kph, out double acceleration))
+            if (vehicle.AccelerationUpgrade.HasValue)
             {
-                int level = Math.Max(0, Math.Min(4, vehicle.AccelerationUpgrade.Value));
-                vehicle.Acceleration0To100Kph = Math.Round(acceleration * accelerationFactors[level], 2).ToString("0.##");
+                double factor = accelerationFactors[Math.Max(0, Math.Min(4, vehicle.AccelerationUpgrade.Value))];
+                if (MeasurementUnits.TryParse(vehicle.Acceleration0To100Kph, out double metric))
+                    vehicle.Acceleration0To100Kph = (metric * factor).ToString("0.##");
+                if (MeasurementUnits.TryParse(vehicle.Acceleration0To60Mph, out double imperial))
+                    vehicle.Acceleration0To60Mph = (imperial * factor).ToString("0.##");
             }
             if (vehicle.TopSpeedUpgrade.HasValue &&
                 MeasurementUnits.TryParse(vehicle.VehicleTopSpeed, out double topSpeed))
@@ -447,161 +460,71 @@ namespace TDU2_Track_Records
 
 
 
-        private VehicleDetails GetVehicleDetails(string vehicleId)
-        {
-            VehicleDetails vehicle = null;
-            using (SQLiteConnection conn = new SQLiteConnection(connectionString))
-            {
-                conn.Open();
-                string query = @"SELECT vehicles.*,
-                                        CAST(_vehicle_image AS BLOB) AS _vehicle_image_bytes
-                                 FROM vehicles
-                                 WHERE Id = @Id";
-                using (SQLiteCommand cmd = new SQLiteCommand(query, conn))
-                {
-                    cmd.Parameters.AddWithValue("@Id", vehicleId);
-                    using (SQLiteDataReader reader = cmd.ExecuteReader())
-                    {
-                        if (reader.Read())
-                        {
-                            vehicle = new VehicleDetails
-                            {
-                                id = Convert.ToInt32(reader["id"]),
-                                VehicleName = reader["_vehicle_name"].ToString(),
-                                VehicleBrand = reader["_brand_name"].ToString(),
-                                VehicleModel = reader["_modelfull_name"].ToString(),
-                                VehicleCategory = reader["_vehiclecategory_name"].ToString(),
-                                VehicleLevel = reader["_upgrade_level"].ToString(),
-                                IsOwned = Convert.ToBoolean(reader["_is_owned"].ToString()),
-                                VehicleTopSpeed = reader["_max_theorical_speed"] == DBNull.Value ? string.Empty : reader["_max_theorical_speed"].ToString(),
-                                Acceleration0To100Kph = reader["_acceleration_0_100_kph"] == DBNull.Value ? string.Empty : reader["_acceleration_0_100_kph"].ToString(),
-                                VehicleOdometerMetric = reader["_odometer_metric"] == DBNull.Value ? 0d : Convert.ToDouble(reader["_odometer_metric"]),
-                                VehicleOdometerImperial = reader["_odometer_imperial"] == DBNull.Value ? 0d : Convert.ToDouble(reader["_odometer_imperial"]),
-                                VehicleImage = reader["_vehicle_image_bytes"] != DBNull.Value
-                                    ? (byte[])reader["_vehicle_image_bytes"]
-                                    : null
-
-                            };
-                        }
-                    }
-                }
-            }
-            return vehicle;
-        }
-
 
         private void AddVehicleToUI(VehicleDetails vehicle, int slotIndex)
         {
-            Border vehicleCard = new Border
-            {
-                Margin = new Thickness(6),
-                Background = new SolidColorBrush(Color.FromRgb(26, 28, 32)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(59, 62, 69)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(2)
-            };
-
-            Grid card = new Grid();
-            card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            Grid header = new Grid { Background = new SolidColorBrush(Color.FromRgb(37, 39, 44)) };
-            header.ColumnDefinitions.Add(new ColumnDefinition());
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            header.Children.Add(new TextBlock
-            {
-                Text = $"SLOT {slotIndex + 1:00}",
-                Foreground = new SolidColorBrush(Color.FromRgb(255, 180, 170)),
-                FontWeight = FontWeights.Bold,
-                Margin = new Thickness(10, 6, 10, 6)
-            });
-            Border tuneChip = new Border
-            {
-                Background = new SolidColorBrush(Color.FromRgb(229, 37, 33)),
-                Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(5),
-                Child = new TextBlock
-                {
-                    Text = string.IsNullOrWhiteSpace(vehicle.VehicleUpgradeSummary)
-                        ? "STAGE " + vehicle.VehicleLevel
-                        : vehicle.VehicleUpgradeSummary,
-                    Foreground = Brushes.White, FontSize = 11, FontWeight = FontWeights.Bold
-                }
-            };
-            Grid.SetColumn(tuneChip, 1);
-            header.Children.Add(tuneChip);
-            card.Children.Add(header);
-
-            Grid identity = new Grid { Margin = new Thickness(10) };
-            identity.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(145) });
-            identity.ColumnDefinitions.Add(new ColumnDefinition());
-            Border imageBorder = new Border { Height = 92, ClipToBounds = true, BorderBrush = new SolidColorBrush(Color.FromRgb(59, 62, 69)), BorderThickness = new Thickness(1) };
-            ImageSource photo = ByteArrayToImageSourceConverter.ReadVehiclePhoto(vehicle.id) ?? LoadImage(vehicle.VehicleImage);
-            imageBorder.Child = VehicleImagePreview.CreateButton(photo, vehicle.VehicleName);
-            identity.Children.Add(imageBorder);
-            StackPanel identityText = new StackPanel { Margin = new Thickness(12, 3, 0, 0) };
-            identityText.Children.Add(new TextBlock { Text = vehicle.VehicleName.ToUpperInvariant(), Foreground = Brushes.White, FontSize = 17, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
-            identityText.Children.Add(new TextBlock { Text = "CLASS " + vehicle.VehicleCategory, Foreground = new SolidColorBrush(Color.FromRgb(255, 180, 170)), FontSize = 12, Margin = new Thickness(0, 4, 0, 0) });
-            double odometer = MeasurementUnits.IsImperial ? vehicle.VehicleOdometerImperial : vehicle.VehicleOdometerMetric;
-            identityText.Children.Add(new TextBlock { Text = $"ODO: {odometer:F2} {Settings.Default.distance}", Foreground = new SolidColorBrush(Color.FromRgb(210, 210, 215)), FontSize = 13, Margin = new Thickness(0, 4, 0, 0) });
-            Grid.SetColumn(identityText, 1);
-            identity.Children.Add(identityText);
-            Grid.SetRow(identity, 1);
-            card.Children.Add(identity);
-
-            Grid metrics = new Grid { Margin = new Thickness(10, 0, 10, 8), Background = new SolidColorBrush(Color.FromRgb(12, 14, 18)) };
-            metrics.ColumnDefinitions.Add(new ColumnDefinition()); metrics.ColumnDefinitions.Add(new ColumnDefinition()); metrics.ColumnDefinitions.Add(new ColumnDefinition());
+            bool imperial = MeasurementUnits.IsImperial;
             string topSpeed = MeasurementUnits.TryParse(vehicle.VehicleTopSpeed, out double speedKph)
                 ? $"{MeasurementUnits.FromMetric(speedKph, MeasurementUnits.MilesPerKilometer):0.##} {Settings.Default.speed}"
                 : "—";
-            metrics.Children.Add(CreateHouseMetric("TOP SPEED", topSpeed, 0));
-            metrics.Children.Add(CreateHouseMetric("0-100", string.IsNullOrWhiteSpace(vehicle.Acceleration0To100Kph) ? "—" : vehicle.Acceleration0To100Kph + " s", 1));
-            metrics.Children.Add(CreateHouseMetric("CLASS", vehicle.VehicleCategory, 2));
-            Grid.SetRow(metrics, 2); card.Children.Add(metrics);
-
-            Grid actions = new Grid { Margin = new Thickness(10, 0, 10, 10) };
-            actions.ColumnDefinitions.Add(new ColumnDefinition()); actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Button viewDetailsButton = new Button { Content = "CARD / VIEW SPECS", Tag = vehicle, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(6, 0, 0, 0) };
-            viewDetailsButton.Click += ViewDetailsButton_Click;
-            Grid.SetColumn(viewDetailsButton, 1); actions.Children.Add(viewDetailsButton);
-            Grid.SetRow(actions, 3); card.Children.Add(actions);
-
-            vehicleCard.Child = card;
-            AddSlotCard(vehicleCard, slotIndex);
-        }
-
-        private void AddSlotCard(UIElement vehicleCard, int slotIndex)
-        {
-            Grid grid = VehiclesStackPanel;
-            const int columns = 3;
-            while (grid.ColumnDefinitions.Count < columns) grid.ColumnDefinitions.Add(new ColumnDefinition());
-            int rows = (slotIndex + columns) / columns;
-            while (grid.RowDefinitions.Count < rows) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetColumn(vehicleCard, slotIndex % columns);
-            Grid.SetRow(vehicleCard, slotIndex / columns);
-            grid.Children.Add(vehicleCard);
-        }
-
-        private static Border CreateHouseMetric(string label, string value, int column)
-        {
-            Border cell = new Border
+            string acceleration = imperial ? vehicle.Acceleration0To60Mph : vehicle.Acceleration0To100Kph;
+            string tune = vehicle.VehicleUpgradeSummary;
+            if (string.IsNullOrWhiteSpace(tune))
+                tune = string.IsNullOrWhiteSpace(vehicle.VehicleLevel) ? "—" : "STAGE " + vehicle.VehicleLevel;
+            var metrics = new List<(string Label, string Value)>
             {
-                BorderBrush = new SolidColorBrush(Color.FromRgb(59, 62, 69)),
-                BorderThickness = new Thickness(column == 0 ? 0 : 1, 0, 0, 0),
-                Padding = new Thickness(6, 5, 6, 5),
-                Child = new StackPanel
-                {
-                    Children =
-                    {
-                        new TextBlock { Text = label, Foreground = new SolidColorBrush(Color.FromRgb(170, 174, 183)), FontSize = 9, HorizontalAlignment = HorizontalAlignment.Center },
-                        new TextBlock { Text = value, Foreground = Brushes.White, FontSize = 13, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center }
-                    }
-                }
+                ("TOP SPEED", topSpeed),
+                (imperial ? "0–60" : "0–100", string.IsNullOrWhiteSpace(acceleration) ? "—" : acceleration + " s"),
+                ("TUNE", tune)
             };
-            Grid.SetColumn(cell, column);
-            return cell;
+            double? odometer = imperial ? vehicle.VehicleOdometerImperial : vehicle.VehicleOdometerMetric;
+            if (odometer.HasValue)
+                metrics.Add(("ODOMETER", $"{odometer:F2} {Settings.Default.distance}"));
+
+            AddSlotCard(VehicleListingCard.Create(vehicle.VehicleName, vehicle.VehicleCategory,
+                ByteArrayToImageSourceConverter.LoadCataloguePhoto(vehicle.id, vehicle.VehicleImage,
+                    "pack://application:,,,/Images/vehicles/placeholder.png"), vehicle, $"SLOT {slotIndex + 1:00}", metrics,
+                ViewDetailsButton_Click), slotIndex);
         }
+
+        private void ClearGarageCards()
+        {
+            VehiclesStackPanel.Children.Clear();
+            VehiclesStackPanel.RowDefinitions.Clear();
+        }
+
+        private void UpdateGarageColumns(double width)
+        {
+            int columns = VehicleListingCard.ColumnCount(width, Settings.Default.dealershipColumns);
+            if (garageColumns == columns)
+                return;
+
+            int previousColumns = garageColumns;
+            garageColumns = columns;
+            VehiclesStackPanel.ColumnDefinitions.Clear();
+            for (int column = 0; column < garageColumns; column++)
+                VehiclesStackPanel.ColumnDefinitions.Add(new ColumnDefinition());
+
+            VehiclesStackPanel.RowDefinitions.Clear();
+            foreach (UIElement card in VehiclesStackPanel.Children)
+                PositionSlotCard(card, Grid.GetRow(card) * previousColumns + Grid.GetColumn(card));
+        }
+
+        private void AddSlotCard(UIElement card, int slotIndex)
+        {
+            PositionSlotCard(card, slotIndex);
+            VehiclesStackPanel.Children.Add(card);
+        }
+
+        private void PositionSlotCard(UIElement card, int slotIndex)
+        {
+            int row = slotIndex / garageColumns;
+            while (VehiclesStackPanel.RowDefinitions.Count <= row)
+                VehiclesStackPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetColumn(card, slotIndex % garageColumns);
+            Grid.SetRow(card, row);
+        }
+
         private void ViewDetailsButton_Click(object sender, RoutedEventArgs e)
         {
             Button button = sender as Button;
@@ -621,34 +544,6 @@ namespace TDU2_Track_Records
             }
         }
 
-
-        private BitmapImage LoadImage(byte[] imageData)
-        {
-            if (imageData == null || imageData.Length == 0)
-            {
-                // Return a placeholder image if imageData is null or empty
-                var placeholderImage = new BitmapImage();
-                placeholderImage.BeginInit();
-                placeholderImage.UriSource = new Uri("pack://application:,,,/Images/houses/placeholder.png", UriKind.Absolute);
-                placeholderImage.DecodePixelWidth = 300; // Set max width
-                placeholderImage.DecodePixelHeight = 150; // Set max height
-                placeholderImage.CacheOption = BitmapCacheOption.OnLoad;
-                placeholderImage.EndInit();
-                return placeholderImage;
-            }
-
-            using (var ms = new System.IO.MemoryStream(imageData))
-            {
-                BitmapImage img = new BitmapImage();
-                img.BeginInit();
-                img.StreamSource = ms;
-                img.DecodePixelWidth = 300; // Set max width
-                img.DecodePixelHeight = 150; // Set max height
-                img.CacheOption = BitmapCacheOption.OnLoad;
-                img.EndInit();
-                return img;
-            }
-        }
 
         private void dealerships_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {

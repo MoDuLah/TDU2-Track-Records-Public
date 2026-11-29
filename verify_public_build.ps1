@@ -23,9 +23,11 @@ $assembly = [Reflection.Assembly]::LoadFrom($applicationPath)
 $typeNames = $assembly.GetTypes() | Select-Object -ExpandProperty FullName
 $forbiddenTypes = @(
     "TDU2_Track_Records.Drag",
+    "TDU2_Track_Records.DragAttemptLog",
     "TDU2_Track_Records.DragAttemptsWindow",
     "TDU2_Track_Records.BrakingTestWindow",
     "TDU2_Track_Records.Vehicle",
+    "TDU2_Track_Records.VehicleManagement",
     "TDU2_Track_Records.OdometerWindow"
 )
 $includedForbiddenTypes = @($forbiddenTypes | Where-Object { $typeNames -contains $_ })

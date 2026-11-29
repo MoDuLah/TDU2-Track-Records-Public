@@ -35,25 +35,27 @@ class MaterialTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             paint_export.material_colours(data)
 
-    def test_two_tone_options_keep_factory_order_and_unresolved_finishes(self):
+    def test_swatches_use_only_body_material_in_factory_order(self):
         class Assets:
             def materials(self, path):
-                return {"red": "#FF0000", "white": "#FFFFFF"}
+                return {"red": "#FF0000", "white": "#FFFFFF", "leather": "#A76E53"}
 
-        def row(name, primary, secondary):
+        def row(name, primary, secondary, price=0):
             return {"_car": 1, "_color_name": name, "_color_id_1": primary,
-                    "_color_id_2": secondary, "_price": 0}
+                    "_color_id_2": secondary, "_interior_1": 15, "_price": price}
 
         data = {"DBCarPhysicsData": [{"_id_car": 1, "_car_file_name": "sample"}],
-                "DBCarsAndColors": [row("White on red", "red", "white"),
-                                   row("Red", "red", "##"),
-                                   row("Special finish", "", "")]}
+                "DBInterior": [{"_hashcode": 15, "_interior_color_1": "leather"}],
+                "DBCarsAndColors": [row("White stripe on red", "red", "white", price=250),
+                                   row("Red", "red", "red"),
+                                   row("Special finish", "##", "white")]}
         rows = paint_export.build_catalogue(Assets(), data)
         self.assertEqual([r["paint_index"] for r in rows], [0, 1, 2])
         self.assertEqual([r["primary"] for r in rows], ["#FF0000", "#FF0000", None])
-        self.assertEqual(rows[0]["secondary"], "#FFFFFF")
-        self.assertTrue(rows[0]["has_secondary"])
-        self.assertFalse(rows[1]["has_secondary"])
+        self.assertEqual([r["name"] for r in rows], ["White stripe on red", "Red", "Special finish"])
+        self.assertEqual(rows[0]["price"], 250)
+        for exported in rows:
+            self.assertEqual(set(exported), {"vehicle_id", "paint_index", "name", "price", "primary"})
 
 
 if __name__ == "__main__":

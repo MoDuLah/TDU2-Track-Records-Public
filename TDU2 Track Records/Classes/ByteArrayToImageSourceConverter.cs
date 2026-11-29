@@ -20,18 +20,44 @@ namespace TDU2_Track_Records.Classes
                 value = vehicle["_vehicle_image"];
             }
 
-            if (value is byte[] imageBytes)
-            {
-                using (var stream = new MemoryStream(imageBytes))
-                {
-                    var image = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-                    return image;
-                }
-            }
-            return null;
+            return DecodePhoto(value as byte[]);
         }
 
-        internal static BitmapImage ReadVehiclePhoto(long id)
+        internal static BitmapImage DecodePhoto(byte[] imageBytes, int pixelWidth = 0)
+        {
+            if (imageBytes == null || imageBytes.Length == 0)
+                return null;
+
+            try
+            {
+                using (var stream = new MemoryStream(imageBytes))
+                    return DecodePhoto(stream, pixelWidth);
+            }
+            catch (Exception ex) when (ex is IOException || ex is NotSupportedException || ex is FileFormatException)
+            {
+                return null;
+            }
+        }
+
+        private static BitmapImage DecodePhoto(Stream stream, int pixelWidth)
+        {
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = pixelWidth;
+            image.StreamSource = stream;
+            image.EndInit();
+            image.Freeze();
+            return image;
+        }
+
+        internal static BitmapImage LoadCataloguePhoto(long id, byte[] storedPhoto, string placeholder, int pixelWidth = 0)
+        {
+            return ReadVehiclePhoto(id) ?? DecodePhoto(storedPhoto, pixelWidth) ??
+                new BitmapImage(new Uri(placeholder, UriKind.Absolute));
+        }
+
+        internal static BitmapImage ReadVehiclePhoto(long id, int pixelWidth = 1024)
         {
             string folder = Path.GetDirectoryName(typeof(ByteArrayToImageSourceConverter).Assembly.Location);
             string file = Path.Combine(folder, "VehiclePhotos",
@@ -41,16 +67,7 @@ namespace TDU2_Track_Records.Classes
             try
             {
                 using (var stream = File.OpenRead(file))
-                {
-                    var image = new BitmapImage();
-                    image.BeginInit();
-                    image.CacheOption = BitmapCacheOption.OnLoad;
-                    image.DecodePixelWidth = 1024;
-                    image.StreamSource = stream;
-                    image.EndInit();
-                    image.Freeze();
-                    return image;
-                }
+                    return DecodePhoto(stream, pixelWidth);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
                                        ex is NotSupportedException || ex is FileFormatException)

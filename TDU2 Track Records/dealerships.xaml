@@ -159,6 +159,8 @@
                                FontSize="19" FontWeight="Bold" Margin="12,10,12,8"/>
                     <Grid Grid.Row="1">
                         <DataGrid x:Name="DealershipSearchTable" Margin="12,0,12,12"
+                                  LoadingRow="DealershipSearchTable_LoadingRow" EnableRowVirtualization="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
                                   Style="{StaticResource VehicleSearchTableStyle}"
                                   CellStyle="{StaticResource VehicleSearchCellStyle}"
                                   RowStyle="{StaticResource VehicleSearchRowStyle}"
@@ -202,12 +204,12 @@
                 </Grid>
             </Border>
 
-            <!-- Vehicles Display -->
+            <!-- Reserve the scrollbar gutter so a change in scroll range cannot resize the photos. -->
             <ScrollViewer Grid.Column="1" Grid.Row="3" Grid.ColumnSpan="2" x:Name="VehiclesScrollViewer" FocusVisualStyle="{x:Null}"
                       Margin="0,4,0,0" Visibility="Collapsed"
                       MouseLeftButtonDown="dealerships_MouseLeftButtonDown" VirtualizingStackPanel.IsVirtualizing="True"
-                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                <UniformGrid x:Name="VehiclesStackPanel"/>
+                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Visible">
+                <UniformGrid x:Name="VehiclesStackPanel" VerticalAlignment="Top"/>
             </ScrollViewer>
         </Grid>
     </Border>

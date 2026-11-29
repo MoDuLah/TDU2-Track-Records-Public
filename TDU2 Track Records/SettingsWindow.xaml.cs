@@ -186,7 +186,8 @@ namespace TDU2_Track_Records
                 if (ProfileComboBox.SelectedIndex < 0 && profiles.Count > 0)
                     ProfileComboBox.SelectedIndex = 0;
                 _profileSelectionChanging = false;
-                SyncSelectedProfileButton.IsEnabled = ProfileComboBox.SelectedItem is SaveProfileInfo selectedProfile && selectedProfile.SourceAvailable;
+                SyncSelectedProfileButton.IsEnabled = !_profileSyncInProgress &&
+                    ProfileComboBox.SelectedItem is SaveProfileInfo selectedProfile && selectedProfile.SourceAvailable;
             }
             catch (Exception ex)
             {
@@ -198,7 +199,7 @@ namespace TDU2_Track_Records
 
         private void ProfileComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_profileSelectionChanging || !(ProfileComboBox.SelectedItem is SaveProfileInfo profile))
+            if (_profileSelectionChanging || _profileSyncInProgress || !(ProfileComboBox.SelectedItem is SaveProfileInfo profile))
                 return;
             try
             {
@@ -238,9 +239,10 @@ namespace TDU2_Track_Records
             object originalContent = SyncSelectedProfileButton.Content;
             SyncSelectedProfileButton.Content = $"Syncing {profile.ProfileName}…";
             SyncSelectedProfileButton.IsEnabled = false;
+            ProfileComboBox.IsEnabled = false;
             try
             {
-                GarageImportResult result = SaveGameGarageImport.ImportLiveData(connectionString, profile.DataPath);
+                GarageImportResult result = await SaveGameGarageImport.ImportLiveDataAsync(connectionString, profile.DataPath);
                 Settings.Default.liveSavePath = Path.GetFullPath(profile.DataPath);
                 Settings.Default.Save();
                 LoadSaveProfiles(result.ProfileKey);
@@ -263,6 +265,7 @@ namespace TDU2_Track_Records
             finally
             {
                 SyncSelectedProfileButton.Content = originalContent;
+                ProfileComboBox.IsEnabled = true;
                 SyncSelectedProfileButton.IsEnabled = ProfileComboBox.SelectedItem is SaveProfileInfo selected && selected.SourceAvailable;
                 _profileSyncInProgress = false;
             }
@@ -296,17 +299,6 @@ namespace TDU2_Track_Records
                         break;
                 }
             }
-        }
-
-        private void CancelButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (Window.GetWindow(sender as DependencyObject) is MainWindow mainWindow)
-            {
-                mainWindow.ShowEventsView();
-                return;
-            }
-
-            Close();
         }
 
         private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

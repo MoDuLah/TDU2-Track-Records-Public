@@ -179,17 +179,6 @@ namespace TDU2_Track_Records.Properties {
             }
         }
         
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("")]
-        public string BackupFolderPath {
-            get {
-                return ((string)(this["BackupFolderPath"]));
-            }
-            set {
-                this["BackupFolderPath"] = value;
-            }
-        }
         
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]

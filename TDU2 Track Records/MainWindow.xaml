@@ -7,7 +7,6 @@
         xmlns:q="clr-namespace:TDU2_Track_Records"
         xmlns:p="clr-namespace:TDU2_Track_Records.Properties"
         xmlns:behaviors="clr-namespace:TDU2_Track_Records.Classes"
-        xmlns:vm="clr-namespace:TDU2_Track_Records.ViewModels"
         mc:Ignorable="d" WindowStyle="None" AllowsTransparency="True" 
         Title="TDU2 Track Records Public" SizeToContent="WidthAndHeight"
         WindowStartupLocation="CenterScreen"
@@ -560,18 +559,9 @@
                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <GroupBox x:Name="Odometer" Header="Odometer" Grid.Row="0" Grid.Column="0">
-                            <TextBox x:Name="txt_odometer"
-                                     TabIndex="1008"
-                                     local:PlaceholderBehavior.PlaceholderText="0.0"
-                                     GotKeyboardFocus="TextBox_GotKeyboardFocus"
-                                     LostFocus="Txt_odometer_LostFocus"
-                                     GotMouseCapture="TextBox_GotMouseCapture"
-                                      PreviewTextInput="txt_odometer_PreviewTextInput" 
-                                     PreviewKeyDown="txt_odometer_PreviewKeyDown"
-                                     TextChanged="txt_odometer_TextChanged"
-                                     Margin="5,0"
-                                     HorizontalContentAlignment="Center"
-                                     MinWidth="200" Tag="0.0"/>
+                            <TextBlock x:Name="txt_odometer" HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" Text="—"
+                                       ToolTip="Mileage from the active TDU2 save"/>
                         </GroupBox>
                         <GroupBox x:Name="VehicleRecordGroup" Header="Vehicle Record" Grid.Row="1" Grid.Column="0">
                             <TextBlock x:Name="txt_carPB" Margin="5,0" HorizontalAlignment="Center" VerticalAlignment="Center" />

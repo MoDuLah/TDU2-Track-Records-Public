@@ -175,7 +175,7 @@ namespace TDU2_Track_Records
                 WHERE (@Island = 'All' OR COALESCE(NULLIF(TRIM(t.Island), ''), 'Hawaii') = @Island)
                   AND EXISTS (
                     SELECT 1 FROM records r
-                    WHERE r.trackId = t.id AND " + LapDataAccess.TimedRecordFilter + @"
+                    WHERE r.trackId = t.id AND " + EventCatalog.TimedRecordFilter + @"
                 )
                 ORDER BY t.Name COLLATE NOCASE, t.id;";
 
@@ -222,7 +222,6 @@ namespace TDU2_Track_Records
     public class LapDataAccess
     {
         private readonly string _connectionString;
-        internal const string TimedRecordFilter = "TRIM(r.Total_Time) COLLATE NOCASE NOT IN ('', 'N/A')";
 
         public LapDataAccess(string connectionString)
         {
@@ -236,16 +235,23 @@ namespace TDU2_Track_Records
             {
                 const string hasOrientation = "COALESCE(t.Laps, 0) > 1 AND t.RaceType IN ('Race SP', 'Race MP', 'Race RMP', 'Eliminator SP')";
                 const string query = @"
-                    SELECT r.carName, MIN(r.Total_Time) AS Fastest_Time, r.carClass, r.conditions,
-                           CASE WHEN " + hasOrientation + @" THEN r.orientation END AS orientation
-                    FROM records r
-                    JOIN tracks t ON t.id = r.trackId
-                    WHERE r.trackId = @TrackId AND r.conditions = @Conditions
-                      AND (NOT (" + hasOrientation + @") OR r.orientation = @Orientation)
-                      AND (@CarClass = 'All' OR r.carClass = @CarClass)
-                      AND " + TimedRecordFilter + @"
-                    GROUP BY r.carName, r.carClass, r.conditions
-                    ORDER BY Fastest_Time ASC;";
+                    WITH ranked AS (
+                        SELECT r.id, r.carName, r.Total_Time, r.carClass, r.conditions,
+                               CASE WHEN " + hasOrientation + @" THEN r.orientation END AS orientation,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY r.carName, r.carClass, r.conditions
+                                   ORDER BY " + EventCatalog.TimedBestOrder + @"
+                               ) AS position
+                        FROM records r
+                        JOIN tracks t ON t.id = r.trackId
+                        WHERE r.trackId = @TrackId AND r.conditions = @Conditions
+                          AND (NOT (" + hasOrientation + @") OR r.orientation = @Orientation)
+                          AND (@CarClass = 'All' OR r.carClass = @CarClass)
+                          AND " + EventCatalog.TimedRecordFilter + @"
+                    )
+                    SELECT r.carName, TRIM(r.Total_Time) AS Fastest_Time, r.carClass, r.conditions, r.orientation
+                    FROM ranked r WHERE r.position=1
+                    ORDER BY " + EventCatalog.TimedBestOrder + ";";
 
                 using (SQLiteConnection connection = new SQLiteConnection(_connectionString))
                 {
