@@ -30,6 +30,12 @@ namespace TDU2_Track_Records
                 {
                     var currentSchema = ReadSchema(current);
                     var expectedSchema = ReadSchema(expected);
+                    if (currentSchema.ContainsKey("events") && expectedSchema.TryGetValue("tracks", out var legacyEvents)
+                        && !expectedSchema.ContainsKey("events"))
+                    {
+                        expectedSchema.Remove("tracks");
+                        expectedSchema.Add("events", legacyEvents);
+                    }
                     var differences = new List<string>();
                     int currentVersion = SchemaVersion(current);
                     int expectedVersion = SchemaVersion(expected);

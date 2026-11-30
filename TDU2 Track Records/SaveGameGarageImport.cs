@@ -24,6 +24,7 @@ namespace TDU2_Track_Records
     {
         public long instance_id { get; set; }
         public int vehicle_id { get; set; }
+        public string vin { get; set; }
         public int garage_index { get; set; }
         public long house_hash { get; set; }
         public int garage_slot { get; set; }
@@ -51,11 +52,13 @@ namespace TDU2_Track_Records
     internal sealed class GarageBridgeSnapshot
     {
         public int format_version { get; set; }
+        public bool has_vehicle_vins { get; set; }
         public string profile_key { get; set; }
         public string profile { get; set; }
         public string captured_utc { get; set; }
         public GarageBridgeSource source { get; set; }
         public List<GarageBridgeVehicle> vehicles { get; set; }
+        public EventSaveState event_tracking { get; set; }
         public List<SaveObjectiveEntry> licences { get; set; }
         public List<SaveObjectiveEntry> contest_results { get; set; }
         public int? ranked_wins { get; set; }
@@ -83,6 +86,7 @@ namespace TDU2_Track_Records
         public string SourceHash { get; set; }
         public DateTime SourceModifiedLocal { get; set; }
         public bool GarageChanged { get; set; } = true;
+        public EventSaveState EventTracking { get; set; }
     }
 
     internal sealed class SaveProfileInfo
@@ -90,6 +94,7 @@ namespace TDU2_Track_Records
         public string ProfileKey { get; set; }
         public string ProfileName { get; set; }
         public bool IsActive { get; set; }
+        public bool ExcludeFromComparisons { get; set; }
         public bool SourceAvailable { get; set; }
         public string DataPath { get; set; }
         public string DisplayName => SourceAvailable ? ProfileName : ProfileName + " (save missing)";
@@ -158,6 +163,7 @@ namespace TDU2_Track_Records
                 EnsureColumn(connection, "save_profiles", "source_available", "INTEGER NOT NULL DEFAULT 1");
                 EnsureColumn(connection, "save_profiles", "last_seen_utc", "TEXT");
                 EnsureColumn(connection, "save_profiles", "objective_source_sha256", "TEXT");
+                EnsureColumn(connection, "save_profiles", "exclude_from_comparisons", "INTEGER NOT NULL DEFAULT 0");
                 EnsureColumn(connection, "save_profiles", "competition_points", "INTEGER");
                 EnsureColumn(connection, "save_profiles", "collection_points", "INTEGER");
                 EnsureColumn(connection, "save_profiles", "discovery_points", "INTEGER");
@@ -171,6 +177,17 @@ namespace TDU2_Track_Records
                 EnsureColumn(connection, "garage_vehicles", "acceleration_upgrade", "INTEGER");
                 EnsureColumn(connection, "garage_vehicles", "top_speed_upgrade", "INTEGER");
                 EnsureColumn(connection, "garage_vehicles", "braking_upgrade", "INTEGER");
+                EnsureColumn(connection, "garage_vehicles", "vin", "TEXT");
+                EnsureColumn(connection, "records", "vehicleVin", "TEXT");
+                EnsureColumn(connection, "records", "vehicleProfileKey", "TEXT");
+                EnsureColumn(connection, "records", "recordProfileKey", "TEXT");
+                using (var command = new SQLiteCommand(EventCatalog.ProfileBestsSchema, connection))
+                    command.ExecuteNonQuery();
+                EnsureColumn(connection, "saved_event_results", "orientation", SavedEventHistory.OrientationColumn);
+                SavedEventHistory.NormalizeFinishObservations(connection);
+#if !PUBLIC_BUILD
+                DragAttemptLog.EnsureSchema(connection);
+#endif
 
                 bool hasGarageVehicleId = false;
                 using (var command = new SQLiteCommand("PRAGMA table_info(records)", connection))
@@ -296,7 +313,7 @@ namespace TDU2_Track_Records
             {
                 connection.Open();
                 using (var command = new SQLiteCommand(@"
-                    SELECT profile_key, profile_name, is_active, source_available
+                    SELECT profile_key, profile_name, is_active, source_available, exclude_from_comparisons
                     FROM save_profiles
                     ORDER BY is_active DESC, profile_name COLLATE NOCASE", connection))
                 using (var reader = command.ExecuteReader())
@@ -311,6 +328,7 @@ namespace TDU2_Track_Records
                             ProfileKey = key,
                             ProfileName = Convert.ToString(reader["profile_name"], CultureInfo.InvariantCulture),
                             IsActive = Convert.ToInt32(reader["is_active"], CultureInfo.InvariantCulture) == 1,
+                            ExcludeFromComparisons = Convert.ToInt32(reader["exclude_from_comparisons"], CultureInfo.InvariantCulture) == 1,
                             SourceAvailable = available && File.Exists(path),
                             DataPath = path,
                         });
@@ -391,6 +409,8 @@ namespace TDU2_Track_Records
                                 return null;
                             if (string.Equals(importedHash.ToString(), initialHash, StringComparison.OrdinalIgnoreCase))
                             {
+                                if (snapshot.has_vehicle_vins)
+                                    ApplyGarageVins(connection, transaction, snapshot);
                                 ApplyOwnedHouses(connection, transaction, snapshot);
                                 ApplyGarageUpgrades(connection, transaction, snapshot);
                                 SaveObjectiveSync.Apply(connection, transaction, snapshot);
@@ -399,7 +419,8 @@ namespace TDU2_Track_Records
                                 return new GarageImportResult
                                 {
                                     ProfileKey = snapshot.profile_key, Profile = snapshot.profile,
-                                    SourceModifiedLocal = File.GetLastWriteTime(selectedPath), GarageChanged = false
+                                    SourceModifiedLocal = File.GetLastWriteTime(selectedPath), GarageChanged = false,
+                                    EventTracking = snapshot.event_tracking
                                 };
                             }
                         }
@@ -496,6 +517,7 @@ namespace TDU2_Track_Records
                         }
                     }
 
+                    ApplyGarageVins(connection, transaction, snapshot);
                     ApplyOwnedHouses(connection, transaction, snapshot);
                     ApplyGarageUpgrades(connection, transaction, snapshot);
                     LearnAndApplyHouseMappings(connection, transaction, snapshot);
@@ -533,6 +555,7 @@ namespace TDU2_Track_Records
                 UnknownModels = unknownModels,
                 SourceHash = snapshot.source.sha256,
                 SourceModifiedLocal = File.GetLastWriteTime(selectedPath),
+                EventTracking = snapshot.event_tracking
             };
         }
 
@@ -571,6 +594,16 @@ namespace TDU2_Track_Records
                                StringComparison.OrdinalIgnoreCase);
                 }
             }
+        }
+
+        internal static GarageBridgeSnapshot ReadProfileSnapshot(SaveProfileInfo profile)
+        {
+            string path = Path.GetFullPath(profile.DataPath);
+            var snapshot = ReadLiveSnapshot(path);
+            ValidateSnapshot(snapshot, path);
+            if (!string.Equals(snapshot.profile_key, profile.ProfileKey, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The decoded save belongs to a different profile.");
+            return snapshot;
         }
 
         private static GarageBridgeSnapshot ReadLiveSnapshot(string dataPath)
@@ -621,6 +654,7 @@ namespace TDU2_Track_Records
             if (snapshot.source.size != new FileInfo(selectedPath).Length || snapshot.source.sha256?.Length != 64)
                 throw new InvalidDataException("The live save source signature is invalid.");
             var ids = new HashSet<long>();
+            var vins = new HashSet<string>(StringComparer.Ordinal);
             foreach (GarageBridgeVehicle vehicle in snapshot.vehicles)
             {
                 if (vehicle.instance_id < 0 || vehicle.vehicle_id <= 0 || vehicle.garage_index < 0 ||
@@ -629,6 +663,10 @@ namespace TDU2_Track_Records
                     double.IsNaN(vehicle.mileage_km) || double.IsInfinity(vehicle.mileage_km) || vehicle.mileage_km < 0 ||
                     !ids.Add(vehicle.instance_id))
                     throw new InvalidDataException("The live save contains an invalid or duplicate garage instance.");
+                if (snapshot.has_vehicle_vins && vehicle.vin != null &&
+                    (!ulong.TryParse(vehicle.vin, NumberStyles.None, CultureInfo.InvariantCulture, out ulong vin) ||
+                     vin == 0 || vin.ToString(CultureInfo.InvariantCulture) != vehicle.vin || !vins.Add(vehicle.vin)))
+                    throw new InvalidDataException("The decoded garage contains an invalid or duplicate VIN.");
             }
             if (snapshot.objective_progress != null)
             {
@@ -641,6 +679,27 @@ namespace TDU2_Track_Records
                 }
                 if (objectiveIds.Count != 286)
                     throw new InvalidDataException("The bundled decoder did not return the complete objective map.");
+            }
+        }
+
+        private static void ApplyGarageVins(SQLiteConnection connection, SQLiteTransaction transaction, GarageBridgeSnapshot snapshot)
+        {
+            using (var command = new SQLiteCommand(@"
+                UPDATE garage_vehicles SET vin=@Vin
+                WHERE profile_key=@Profile AND instance_id=@Instance AND vehicle_id=@Model AND is_present=1
+                  AND vin IS NOT @Vin;", connection, transaction))
+            {
+                command.Parameters.AddWithValue("@Profile", snapshot.profile_key);
+                var instance = command.Parameters.Add("@Instance", System.Data.DbType.Int64);
+                var model = command.Parameters.Add("@Model", System.Data.DbType.Int32);
+                var vin = command.Parameters.Add("@Vin", System.Data.DbType.String);
+                foreach (GarageBridgeVehicle vehicle in snapshot.vehicles)
+                {
+                    instance.Value = vehicle.instance_id;
+                    model.Value = vehicle.vehicle_id;
+                    vin.Value = snapshot.has_vehicle_vins ? (object)vehicle.vin ?? DBNull.Value : DBNull.Value;
+                    command.ExecuteNonQuery();
+                }
             }
         }
 

@@ -107,7 +107,7 @@ namespace TDU2_Track_Records
             try
             {
                 // Define the query to get the last entry
-                string query = "SELECT Island, Name, RaceType, Length, RestrictedClass FROM tracks ORDER BY id DESC LIMIT 1";
+                string query = "SELECT Island, Name, RaceType, Length, RestrictedClass FROM events ORDER BY id DESC LIMIT 1";
 
                 // Execute the query and retrieve the data
                 using (var conn = new SQLiteConnection(connectionString))
@@ -201,7 +201,7 @@ namespace TDU2_Track_Records
             const string sql = @"
                 SELECT t.*, COALESCE(rt.type_Description, t.RaceType, '') AS Description,
                        (SELECT COUNT(*) FROM records r WHERE r.trackId = t.id) AS SavedRuns
-                FROM tracks t
+                FROM events t
                 LEFT JOIN race_types rt ON rt.type_Value = t.RaceType
                 ORDER BY t.Name COLLATE NOCASE, t.Island, t.RaceType, t.id;";
             using (var connection = new SQLiteConnection(connectionString))
@@ -354,7 +354,7 @@ namespace TDU2_Track_Records
             }
             catch (Exception ex) when (ex is SQLiteException || ex is InvalidOperationException)
             {
-                AppNotice.Show(this, ex.Message, "Tracks & Events");
+                AppNotice.Show(this, ex.Message, "Events");
             }
         }
 
@@ -459,12 +459,12 @@ namespace TDU2_Track_Records
             string restrictedClass, string restrictedCar)
         {
             const string insert = @"
-                INSERT INTO tracks
+                INSERT INTO events
                     (Island, Name, Length, RaceType, Orientation, Laps, MinSpeed, Checkpoints, RestrictedClass, RestrictedCar, Runs)
                 VALUES
                     (@island, @name, @length, @type, @orientation, @laps, @minSpeed, @checkpoints, @restrictedClass, @restrictedCar, 0);";
             const string update = @"
-                UPDATE tracks SET Island=@island, Name=@name, Length=@length, RaceType=@type, Orientation=@orientation,
+                UPDATE events SET Island=@island, Name=@name, Length=@length, RaceType=@type, Orientation=@orientation,
                                   Laps=@laps, MinSpeed=@minSpeed, Checkpoints=@checkpoints,
                                   RestrictedClass=CASE WHEN RaceType='Race MP' AND @type='Race MP'
                                                        THEN RestrictedClass ELSE @restrictedClass END,
@@ -503,7 +503,7 @@ namespace TDU2_Track_Records
 
         private static void UpdateRecordTypes(SQLiteConnection connection, SQLiteTransaction transaction, int trackId, string raceType)
         {
-            using (var command = new SQLiteCommand("SELECT RaceType FROM tracks WHERE id = @Id;", connection, transaction))
+            using (var command = new SQLiteCommand("SELECT RaceType FROM events WHERE id = @Id;", connection, transaction))
             {
                 command.Parameters.AddWithValue("@Id", trackId);
                 object oldType = command.ExecuteScalar();

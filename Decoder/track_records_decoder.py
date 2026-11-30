@@ -11,6 +11,7 @@ import math
 import os
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -93,6 +94,92 @@ def _source_signature(path):
     return stat.st_size, stat.st_mtime_ns
 
 
+def ranking_checkpoint_span(row, points):
+    start, count = row.get("FirstCheckpointIndex"), row.get("CheckpointCount")
+    if type(start) is int and type(count) is int and 0 <= start <= len(points) and 0 < count <= len(points) - start:
+        return points[start:start + count]
+    return None
+
+
+def event_tracking_snapshot(data, profile_key, selected):
+    driver_id = str(data.get("Driver", {}).get("Id"))
+    ranking = data.get("Ranking", {})
+    points = ranking.get("Checkpoints") or []
+    ranks = {}
+    for row in ranking.get("Scores", []):
+        number = row.get("ID")
+        if type(number) is not int or not 0 < number < 2**64:
+            continue
+        code = number.to_bytes(8, "little").rstrip(b"\0").decode("ascii", errors="replace")
+        ranks.setdefault(code, []).append(row)
+    rounds = []
+    latest_results = {}
+    for contest in data.get("PlayerLicenses", {}).get("Contests", []):
+        contest_id = str(contest.get("ID"))
+        for entry in contest.get("Challenge", []):
+            code, values, date = entry.get("File"), entry.get("ContestScores"), entry.get("T_Date")
+            if (not code or not isinstance(values, list) or not values or
+                    not all(type(value) in (int, float) and math.isfinite(value) for value in values)):
+                continue
+            if len(values) == 8 and 0 < values[-1] < 2147483647:
+                latest_results.setdefault(code, []).append(values[-1])
+            identity = [profile_key, driver_id, contest_id, code, date, values]
+            rows = ranks.get(code, [])
+            row = rows[0] if len(rows) == 1 else {}
+            rounds.append({
+                "key": contest_id + "/" + code, "event_file": code, "contest_id": contest_id,
+                "attempt_date": date, "scores": values, "contest_total": contest.get("TotalTime"),
+                "ranking_value": row.get("Data"), "ranking_result": row.get("Result"),
+                "ranking_checkpoints": ranking_checkpoint_span(row, points),
+                "result_id": hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest(),
+            })
+
+    ranked_checkpoints = []
+    ranked_times = []
+    ranked_metrics = []
+    for code, rows in ranks.items():
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        result, score = row.get("Result"), row.get("Data")
+        if type(score) not in (int, float) or not 0 < score < 2147483647:
+            continue
+        latest = latest_results.get(code, [])
+        ranked_mode = code[4:6] if code.startswith(("RMI", "RMZ")) else ""
+        multiplayer_metric = ranked_mode in ("SP", "ST") or code in ("SMHDLCM1", "AMZ2DLC1")
+        if multiplayer_metric:
+            if result == 3:
+                ranked_metrics.append({"event_file": code, "ranking_value": score, "ranking_result": result})
+            continue
+        if ((result == 0 and code.endswith("S")) or (result == -1 and code.endswith("A"))):
+            if len(latest) == 1 and score >= latest[0] - .001:
+                ranked_metrics.append({"event_file": code, "ranking_value": score, "ranking_result": result})
+            continue
+        # Regular races and speed traps share result -1. Verify the race's saved
+        # player time here and let the catalogue confirm the event type at import.
+        if result != 3:
+            single_player_race = code.endswith("R") and len(latest) == 1 and score <= latest[0] + .001
+            ranked_race = code.startswith(("RMI", "RMZ"))
+            if result != -1 or not (single_player_race or ranked_race):
+                continue
+        elapsed = ranking_checkpoint_span(row, points) if result == 3 else None
+        if not (elapsed and all(type(point) is int and 0 < point < 0xffffffff for point in elapsed)
+                and all(a < b for a, b in zip(elapsed, elapsed[1:]))
+                and math.isclose(elapsed[-1] / 1000, score, rel_tol=.05, abs_tol=.1)):
+            elapsed = None
+        timed = {"event_file": code, "ranking_value": score, "ranking_result": result, "elapsed_ms": elapsed}
+        ranked_times.append(timed)
+        if elapsed is not None:
+            ranked_checkpoints.append(timed)
+
+    return {
+        "driver_id": driver_id, "selected_vin": (selected or {}).get("vin"),
+        "selected_model": (selected or {}).get("vehicle_id"), "rounds": rounds,
+        "ranked_checkpoints": ranked_checkpoints, "ranked_times": ranked_times,
+        "ranked_metrics": ranked_metrics,
+    }
+
+
 def build_snapshot(session, path):
     garage = session.data.get("Garage", [])
     stats = session.data.get("StatisticsData", {})
@@ -137,6 +224,9 @@ def build_snapshot(session, path):
             local_slots[(house_hash, stored_slot)] = local_slot
 
     vehicles = []
+    selected_vehicle = None
+    driver = session.data.get("Driver", {})
+    selected_slot = driver.get("CurrentCar")
     instance_ids = set()
     for array_index, entry in enumerate(garage):
         if not isinstance(entry, dict) or not isinstance(entry.get("Car"), dict):
@@ -164,9 +254,11 @@ def build_snapshot(session, path):
         upgrade_levels = [upgrades.get(key) for key in ("Acceleration", "Top Speed", "Braking")]
         if not all(type(level) is int and 0 <= level <= 255 for level in upgrade_levels):
             upgrade_levels = None
+        vin = car.get("VIN")
         vehicles.append({
             "instance_id": instance_id,
             "vehicle_id": vehicle_id,
+            "vin": str(vin) if type(vin) is int and 0 < vin < 2**64 else None,
             "garage_index": stored_slot,
             "house_hash": house_hash,
             "garage_slot": local_slots[(house_hash, stored_slot)],
@@ -174,6 +266,13 @@ def build_snapshot(session, path):
             "mileage_km": float(mileage),
             "upgrade_levels": upgrade_levels,
         })
+        if type(selected_slot) is int and selected_slot == array_index:
+            selected_vehicle = vehicles[-1]
+
+    vin_counts = Counter(vehicle["vin"] for vehicle in vehicles if vehicle["vin"] is not None)
+    for vehicle in vehicles:
+        if vin_counts[vehicle["vin"]] > 1:
+            vehicle["vin"] = None
 
     contests = []
     for contest in session.data.get("PlayerLicenses", {}).get("Contests", []):
@@ -204,9 +303,11 @@ def build_snapshot(session, path):
             "verified": contest_reference(contest) is not None,
         })
 
+    profile_key = path.parent.parent.name if path.parent.name.upper() == "PLAYERSAVE" else session.profile
     return {
         "format_version": 1,
-        "profile_key": path.parent.parent.name if path.parent.name.upper() == "PLAYERSAVE" else session.profile,
+        "has_vehicle_vins": True,
+        "profile_key": profile_key,
         "profile": session.profile,
         "captured_utc": datetime.now(timezone.utc).isoformat(),
         "source": {
@@ -216,6 +317,7 @@ def build_snapshot(session, path):
         },
         "vehicles": vehicles,
         "contest_results": contests,
+        "event_tracking": event_tracking_snapshot(session.data, profile_key, selected_vehicle),
         "licences": [
             {"name": row.get("Name"), "passed": row.get("Passed")}
             for row in session.data.get("PlayerLicenses", {}).get("Licenses", [])

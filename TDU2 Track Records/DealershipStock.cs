@@ -13,6 +13,8 @@ namespace TDU2_Track_Records
 {
     internal sealed class DealershipStock
     {
+        internal const string CasinoLocation = "(Name = 'Casino' COLLATE NOCASE OR Island = 'Casino')";
+
         private readonly string connectionString;
         private readonly string searchSql;
         private readonly Dictionary<int, Task<ImageSource>> thumbnails = new Dictionary<int, Task<ImageSource>>();
@@ -37,7 +39,9 @@ namespace TDU2_Track_Records
                 $"SELECT Island, Name, {slot} AS VehicleId FROM dealerships WHERE {slot} IS NOT NULL AND {slot} <> ''"));
             searchSql = $@"
                 WITH stock AS ({sources}), locations AS (
-                    SELECT DISTINCT Island, Name, CAST(VehicleId AS INTEGER) AS VehicleId
+                    SELECT DISTINCT CASE WHEN {CasinoLocation} THEN 'Casino' ELSE Island END AS Island,
+                        CASE WHEN {CasinoLocation} THEN 'Casino' ELSE Name END AS Name,
+                        CAST(VehicleId AS INTEGER) AS VehicleId
                     FROM stock WHERE Island IN ('Ibiza', 'Hawaii', 'Casino') AND TRIM(Name) <> ''
                 )
                 SELECT v.id, v._vehicle_name, v._vehiclecategory_name, v._price, l.Name, l.Island

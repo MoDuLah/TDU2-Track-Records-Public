@@ -1,6 +1,7 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using System;
 
 namespace TDU2_Track_Records
@@ -11,6 +12,32 @@ namespace TDU2_Track_Records
     public partial class App : Application
     {
         private const double WorkAreaMargin = 32.0;
+        private bool shuttingDownAfterError;
+
+        public App()
+        {
+            DispatcherUnhandledException += ReportUnexpectedUiError;
+            AppDomain.CurrentDomain.UnhandledException += ReportUnhandledError;
+        }
+
+        private void ReportUnexpectedUiError(object sender, DispatcherUnhandledExceptionEventArgs e)
+        {
+            e.Handled = true;
+            if (shuttingDownAfterError)
+                return;
+
+            shuttingDownAfterError = true;
+            string details = AppError.Report("TR-UI", "Unhandled error on the main window thread", e.Exception);
+            MessageBox.Show("Track Records needs to close.\n\n" + details,
+                "TDU2 Track Records", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
+
+        private static void ReportUnhandledError(object sender, UnhandledExceptionEventArgs e)
+        {
+            if (e.ExceptionObject is Exception exception)
+                AppError.Report("TR-UNHANDLED", "Unhandled application error", exception);
+        }
 
         protected override void OnStartup(StartupEventArgs e)
         {
@@ -37,10 +64,12 @@ namespace TDU2_Track_Records
             {
                 AppData.Initialize();
                 SaveGameGarageImport.EnsureSchema(TDU2_Track_Records.Properties.Settings.Default.connectionString);
+                EventCatalog.EnsureSchema(TDU2_Track_Records.Properties.Settings.Default.connectionString);
                 EventCatalog.RepairLegacyData(TDU2_Track_Records.Properties.Settings.Default.connectionString);
             }
             catch (Exception ex)
             {
+                string details = AppError.Report("TR-STARTUP-DB", "Prepare the Track Records database", ex);
                 var errorWindow = new Window
                 {
                     Title = "TDU2 Track Records",
@@ -54,7 +83,7 @@ namespace TDU2_Track_Records
                 errorWindow.Loaded += async (sender, args) =>
                 {
                     await AppNotice.ConfirmAsync(errorWindow, "Database error",
-                        $"The database could not be prepared.\n\n{ex.Message}", "Close");
+                        $"The database could not be prepared.\n\n{details}", "Close");
                     if (errorWindow.IsVisible)
                         errorWindow.Close();
                 };
@@ -70,7 +99,8 @@ namespace TDU2_Track_Records
 
         protected override void OnExit(ExitEventArgs e)
         {
-            TDU2_Track_Records.Properties.Settings.Default.Save();
+            if (!shuttingDownAfterError)
+                TDU2_Track_Records.Properties.Settings.Default.Save();
             base.OnExit(e);
         }
 

@@ -13,17 +13,11 @@ namespace TDU2_Track_Records
         {
             public string Name { get; }
             public string Island { get; }
-            public string Region { get; }
-            public string MenuLabel { get; }
 
-            public Location(string name, string island, bool separateCasinoShowrooms)
+            public Location(string name, string island)
             {
                 Name = name;
                 Island = island;
-                bool isIslandCasino = separateCasinoShowrooms &&
-                    string.Equals(name, "Casino", StringComparison.OrdinalIgnoreCase) && island != "Casino";
-                Region = isIslandCasino ? "Casino" : island;
-                MenuLabel = isIslandCasino ? $"{name} ({island})" : name;
             }
         }
 
@@ -52,7 +46,7 @@ namespace TDU2_Track_Records
             searchBox.TextChanged += (sender, e) => PopulateMenus(searchBox.Text);
         }
 
-        public static List<Location> ReadLocations(string connectionString, string query, bool separateCasinoShowrooms = false)
+        public static List<Location> ReadLocations(string connectionString, string query)
         {
             var locations = new List<Location>();
             using (var connection = new SQLiteConnection(connectionString))
@@ -67,7 +61,7 @@ namespace TDU2_Track_Records
                         string island = reader["Island"].ToString();
                         if (!string.IsNullOrWhiteSpace(name) &&
                             (island == "Ibiza" || island == "Hawaii" || island == "Casino"))
-                            locations.Add(new Location(name, island, separateCasinoShowrooms));
+                            locations.Add(new Location(name, island));
                     }
                 }
             }
@@ -86,6 +80,35 @@ namespace TDU2_Track_Records
             Location location = locations.FirstOrDefault(item => item.Name == name && item.Island == island);
             if (location != null)
                 Select(location);
+        }
+
+        public bool CanMoveSelection => AdjacentLocation(1) != null;
+
+        public bool MoveSelection(int direction)
+        {
+            Location next = AdjacentLocation(direction);
+            if (next == null)
+                return false;
+
+            Select(next);
+            return true;
+        }
+
+        private Location AdjacentLocation(int direction)
+        {
+            string filter = searchBox.Text.Trim();
+            var visibleLocations = locations.Where(location => regions.ContainsKey(location.Island) &&
+                MatchesSearch(location, filter))
+                .ToList();
+
+            if (visibleLocations.Count == 0)
+                return null;
+
+            int index = visibleLocations.IndexOf(Selected);
+            int next = index < 0 ? (direction < 0 ? visibleLocations.Count - 1 : 0)
+                : (index + direction + visibleLocations.Count) % visibleLocations.Count;
+            Location target = visibleLocations[next];
+            return target == Selected ? null : target;
         }
 
         public void ClearSelection()
@@ -111,13 +134,15 @@ namespace TDU2_Track_Records
             return retained != null;
         }
 
-        private Location FirstLocation() => locations.FirstOrDefault(location => location.Region == "Ibiza") ??
-                                            locations.FirstOrDefault(location => regions.ContainsKey(location.Region));
+        private Location FirstLocation() => locations.FirstOrDefault(location => location.Island == "Ibiza") ??
+                                            locations.FirstOrDefault(location => regions.ContainsKey(location.Island));
 
         private void AddRegion(Menu menu, string region, string label)
         {
             var item = new MenuItem { Header = label };
             item.SetResourceReference(FrameworkElement.StyleProperty, "LocationMenuRegionStyle");
+            if (region == "Casino")
+                item.Click += (sender, args) => Select("Casino", "Casino");
             regions.Add(region, item);
             menu.Items.Add(item);
         }
@@ -129,12 +154,19 @@ namespace TDU2_Track_Records
             {
                 MenuItem header = region.Value;
                 header.Items.Clear();
-                foreach (Location location in locations.Where(location => location.Region == region.Key &&
-                    location.MenuLabel.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0))
+                var matchingLocations = locations.Where(location => location.Island == region.Key &&
+                    MatchesSearch(location, filter));
+                if (region.Key == "Casino")
+                {
+                    header.IsEnabled = matchingLocations.Any();
+                    continue;
+                }
+
+                foreach (Location location in matchingLocations)
                 {
                     var option = new MenuItem
                     {
-                        Header = location.MenuLabel,
+                        Header = location.Name,
                         Tag = location,
                         FocusVisualStyle = null,
                         IsChecked = location == Selected
@@ -158,14 +190,17 @@ namespace TDU2_Track_Records
             }
         }
 
+        private static bool MatchesSearch(Location location, string filter) =>
+            location.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+
         private void Select(Location location)
         {
             Selected = location;
-            int count = location == null ? 0 : locations.Count(item => item.Region == location.Region);
-            countText.Text = $"{count} {noun}";
+            int count = location == null ? 0 : locations.Count(item => item.Island == location.Island);
+            countText.Text = $"{count} {(count == 1 ? noun.TrimEnd('S') : noun)}";
             foreach (var region in regions)
             {
-                region.Value.Tag = region.Key == location?.Region;
+                region.Value.Tag = region.Key == location?.Island;
                 foreach (MenuItem option in region.Value.Items)
                     option.IsChecked = location != null && ReferenceEquals(option.Tag, location);
             }

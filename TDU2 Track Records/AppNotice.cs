@@ -1,5 +1,7 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -51,10 +53,11 @@ namespace TDU2_Track_Records
             Hosts.GetValue(window, owner => new AppNotice(owner, host, content));
         }
 
-        public static void Show(Window source, string message, string title = null, bool persistent = false)
+        public static void Show(Window source, string message, string title = null, bool persistent = false,
+            bool copyable = false, string actionText = null, Action action = null, TextBlock messageContent = null)
         {
             var host = ForWindow(source);
-            host?.ShowNotification(message, title, persistent);
+            host?.ShowNotification(message, title, persistent, copyable, actionText, action, messageContent);
         }
 
         public static Task<bool> ConfirmAsync(Window source, string title, string message, string action)
@@ -69,18 +72,52 @@ namespace TDU2_Track_Records
             return window?.Content is FrameworkElement ? Hosts.GetValue(window, owner => new AppNotice(owner)) : null;
         }
 
-        private void ShowNotification(string message, string title, bool persistent)
+        private void ShowNotification(string message, string title, bool persistent, bool copyable, string actionText,
+            Action action, TextBlock messageContent)
         {
             ClearNotification();
+            var buttons = new List<Button>();
+            if (action != null)
+            {
+                var review = CreateButton(actionText);
+                review.Click += (sender, e) => action();
+                buttons.Add(review);
+            }
+            if (copyable)
+            {
+                var copy = CreateButton("Copy text");
+                copy.Click += (sender, e) =>
+                {
+                    try
+                    {
+                        Clipboard.SetText(ReportText(title, message));
+                        copy.Content = "Copied";
+                        copy.ToolTip = null;
+                    }
+                    catch (ExternalException)
+                    {
+                        copy.Content = "Retry copy";
+                        copy.ToolTip = "The clipboard is unavailable. Try again.";
+                    }
+                };
+                buttons.Add(copy);
+            }
             var dismiss = CreateButton("Dismiss");
             dismiss.Click += (sender, e) => ClearNotification();
-            notification = CreateCard(title, message, dismiss);
+            buttons.Add(dismiss);
+            notification = CreateCard(title, messageContent ?? new TextBlock { Text = message }, buttons.ToArray());
             notification.HorizontalAlignment = HorizontalAlignment.Right;
             notification.VerticalAlignment = VerticalAlignment.Bottom;
             notification.Margin = new Thickness(12);
             root.Children.Add(notification);
             if (!persistent)
                 timer.Start();
+        }
+
+        private static string ReportText(string title, string message)
+        {
+            string text = string.IsNullOrWhiteSpace(title) ? message : title + "\n\n" + message;
+            return text.Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
         }
 
         private void ClearNotification()
@@ -104,7 +141,7 @@ namespace TDU2_Track_Records
             confirmation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             cancel.Click += (sender, e) => confirmation.TrySetResult(false);
             accept.Click += (sender, e) => confirmation.TrySetResult(true);
-            var card = CreateCard(title, message, cancel, accept);
+            var card = CreateCard(title, new TextBlock { Text = message }, cancel, accept);
             card.HorizontalAlignment = HorizontalAlignment.Center;
             card.VerticalAlignment = VerticalAlignment.Center;
             var overlay = new Grid { Background = new SolidColorBrush(Color.FromArgb(180, 0, 0, 0)) };
@@ -137,16 +174,17 @@ namespace TDU2_Track_Records
             return button;
         }
 
-        private static Border CreateCard(string title, string message, params Button[] buttons)
+        private static Border CreateCard(string title, TextBlock message, params Button[] buttons)
         {
             var body = new StackPanel();
             if (!string.IsNullOrEmpty(title))
                 body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) });
+            message.TextWrapping = TextWrapping.Wrap;
             body.Children.Add(new ScrollViewer
             {
                 MaxHeight = 300,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }
+                Content = message
             });
             var actions = new StackPanel
             {

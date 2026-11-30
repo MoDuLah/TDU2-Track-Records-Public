@@ -432,6 +432,14 @@
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="Margin" Value="5,0,0,0"/>
     </Style>
+    <Style x:Key="LocationNavigationButtonStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource AppScopedButtonStyle}">
+        <Setter Property="Width" Value="30"/>
+        <Setter Property="Height" Value="28"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="FontSize" Value="22"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
     <Style x:Key="AppPrimaryButtonStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource AppScopedButtonStyle}">
         <Setter Property="Background" Value="#FFE52521"/>
         <Setter Property="BorderBrush" Value="#FFFF6D6A"/>

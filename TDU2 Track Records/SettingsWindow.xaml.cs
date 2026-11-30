@@ -27,7 +27,6 @@ namespace TDU2_Track_Records
             LoadSettings();
             LoadSaveProfiles();
             UnitSlider.ValueChanged += UnitSlider_ValueChanged;
-            UpdateStatus.Text = $"Installed version {GitHubUpdates.DescribeVersion(GitHubUpdates.InstalledVersion)}";
         }
 
         private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
@@ -160,6 +159,19 @@ namespace TDU2_Track_Records
             SaveCheckIntervalComboBox.ItemsSource = MainWindow.SaveCheckIntervals;
             SaveCheckIntervalComboBox.SelectedItem = MainWindow.SaveCheckIntervalSeconds;
             SaveCheckIntervalComboBox.SelectionChanged += SaveCheckInterval_SelectionChanged;
+            HouseRatingOrderComboBox.ItemsSource = new[] { "Lowest to highest", "Highest to lowest" };
+            HouseRatingOrderComboBox.SelectedIndex = Settings.Default.houseRatingDescending ? 1 : 0;
+            HouseRatingOrderComboBox.SelectionChanged += HouseRatingOrder_SelectionChanged;
+        }
+
+        private void HouseRatingOrder_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (HouseRatingOrderComboBox.SelectedIndex < 0)
+                return;
+
+            Settings.Default.houseRatingDescending = HouseRatingOrderComboBox.SelectedIndex == 1;
+            Settings.Default.Save();
+            (Application.Current?.MainWindow as MainWindow)?.RefreshHouseRatingOrder();
         }
 
         private void SaveCheckInterval_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -291,6 +303,11 @@ namespace TDU2_Track_Records
                     case MainWindow mainWindow:
                         mainWindow.RefreshMeasurementUnits();
                         break;
+#if !PUBLIC_BUILD
+                    case Vehicle vehicleEditor:
+                        vehicleEditor.RefreshMeasurementUnits();
+                        break;
+#endif
                     case tracks eventEditor:
                         eventEditor.RefreshMeasurementUnits();
                         break;

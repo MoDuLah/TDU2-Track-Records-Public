@@ -35,6 +35,8 @@ namespace TDU2_Track_Records
         private string distance => Settings.Default.distance;
         private string speed => Settings.Default.speed;
         private string SI => Settings.Default.system;
+        // Dictionary to store last positions for different windows
+        private Dictionary<string, (double Left, double Top)> lastWindowPositions = new Dictionary<string, (double Left, double Top)>();
         private static readonly Regex _regex = new Regex("[^0-9.-]+"); //regex that matches disallowed text
         private const double onemile = MeasurementUnits.MilesPerKilometer;
         private double _trackLengthKm;
@@ -46,6 +48,16 @@ namespace TDU2_Track_Records
                 ? Settings.Default.saveCheckIntervalSeconds : 2;
         private static readonly TimeSpan SaveStabilityDelay = TimeSpan.FromSeconds(2);
         private readonly DispatcherTimer _liveSaveTimer = new DispatcherTimer();
+        private readonly DispatcherTimer _gameProcessTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private readonly GameWeatherReader _gameWeather = new GameWeatherReader();
+        private readonly LiveEventWeather _eventWeather = new LiveEventWeather();
+        private bool _readingWeather;
+        private bool _gameRunning;
+        private EventSaveState _eventBaseline;
+        private const string WaitingForStableData = "Waiting for DATA to settle…";
+        private const string CheckingFinalSave = "Checking for a final save…";
+        private readonly Queue<string> _recorderLog = new Queue<string>();
+        private string _lastRecorderMessage;
         private SaveProfileInfo _liveSaveProfile;
         private (DateTime Written, DateTime Created, long Size)? _syncedSave;
         private DateTime _retrySaveAfter;
@@ -131,11 +143,13 @@ namespace TDU2_Track_Records
         {
 
             InitializeComponent();
+            LiveRoadCondition.SelectedItem = AutomaticRoadSurfaceMode;
             AppNotice.Attach(this, NoticeHost, MainScaleViewbox);
             InitializeHudLayout();
             InitializeSaveProfiles();
             Loaded += MainWindow_Loaded;
             _liveSaveTimer.Tick += LiveSaveTimer_Tick;
+            _gameProcessTimer.Tick += GameProcessTimer_Tick;
             RefreshSaveCheckInterval();
             SizeChanged += MainWindow_SizeChanged;
             StateChanged += MainWindow_StateChanged;
@@ -163,10 +177,10 @@ namespace TDU2_Track_Records
             VehicleGroupBox.Header = "VEHICLE SELECTION & GARAGE";
             RaceDataGroupBox.Header = "RACE DATA ENTRY";
 
-            IslandSelectorGroup.Header = "TARGET ISLAND";
+            IslandSelectorGroup.Header = "ISLAND";
             ClassSelectorGroup.Header = "VEHICLE CLASS REQUIREMENT";
-            EventTypeSelectorGroup.Header = "EVENT TYPE & DISCIPLINE";
-            EventNameSelectorGroup.Header = "CIRCUIT / SPRINT NAME";
+            EventTypeSelectorGroup.Header = "TYPE";
+            EventNameSelectorGroup.Header = "NAME";
             VehicleNameSelectorGroup.Header = "ACTIVE CAR IN GARAGE";
             UpdateOdometerHeader();
             VehicleRecordGroup.Header = "VEHICLE RECORD PB";
@@ -261,6 +275,8 @@ namespace TDU2_Track_Records
         {
             UpdateHudStatus();
             _liveSaveTimer.Start();
+            _gameProcessTimer.Start();
+            UpdateGameProcess();
             _ = CheckLiveSaveAsync();
         }
 
@@ -618,11 +634,11 @@ namespace TDU2_Track_Records
 
         private void BindTrackComboBox(ComboBox comboBox, string selectedRaceType, string selectedClass, string selectedIsland)
         {
-            ExecuteQuery(EventCatalog.SelectEvents, "tracks", dataSet =>
+            ExecuteQuery(EventCatalog.SelectEvents, "events", dataSet =>
             {
                 SetComboBoxSource(comboBox, dataSet, "DisplayName", "id");
             },
-            ex => AppNotice.Show(this, $"An error occurred while loading tracks:\n{ex.Message}"),
+            ex => AppNotice.Show(this, $"An error occurred while loading events:\n{ex.Message}"),
             ("@RaceType", selectedRaceType),
             ("@Island", selectedIsland),
             ("@SelectedClass", selectedClass ?? string.Empty));
@@ -654,6 +670,7 @@ namespace TDU2_Track_Records
                        v._vehiclecategory_name,
                        CAST(v._vehicle_image AS BLOB) AS _vehicle_image,
                        g.id AS garage_vehicle_id,
+                       g.vin AS garage_vin,
                        g.instance_id AS garage_instance_id,
                        g.garage_index,
                        g.garage_slot,
@@ -682,6 +699,7 @@ namespace TDU2_Track_Records
                        v._vehiclecategory_name,
                        CAST(v._vehicle_image AS BLOB) AS _vehicle_image,
                        NULL AS garage_vehicle_id,
+                       NULL AS garage_vin,
                        NULL AS garage_instance_id,
                        NULL AS garage_index,
                        NULL AS garage_slot,
@@ -766,10 +784,19 @@ namespace TDU2_Track_Records
         private void SetLiveSaveProfile(SaveProfileInfo profile)
         {
             _liveSaveProfile = profile;
+            _eventWeather.Reset();
+            _eventBaseline = null;
             _syncedSave = null;
             _retrySaveAfter = DateTime.MinValue;
             ActiveProfileText.ToolTip = null;
             UpdateActiveProfileChrome(profile);
+            LiveEventStatus.Text = "No result captured yet";
+            UpdateGameStatus();
+            if (profile == null)
+                LogRecorderActivity("Waiting for an active save profile.", "Waiting for a save profile");
+            else
+                LogRecorderActivity($"Active profile · {profile.ProfileName}",
+                    _gameRunning ? "Waiting to read DATA" : "Waiting for TDU2");
         }
 
         internal void RefreshSaveCheckInterval()
@@ -795,6 +822,148 @@ namespace TDU2_Track_Records
 
         private async void LiveSaveTimer_Tick(object sender, EventArgs e) => await CheckLiveSaveAsync();
 
+        private async void GameProcessTimer_Tick(object sender, EventArgs e)
+        {
+            if (UpdateGameProcess())
+                _ = CheckLiveSaveAsync();
+            if (_readingWeather)
+                return;
+            if (!_gameRunning)
+            {
+                _gameWeather.Dispose();
+                LiveRoadSurfaceStatus.Text = "";
+                return;
+            }
+
+            var profile = _liveSaveProfile;
+            _readingWeather = true;
+            try
+            {
+                var sample = await Task.Run(() => _gameWeather.Read());
+                if (_windowClosed || !_gameRunning || !ReferenceEquals(profile, _liveSaveProfile))
+                    return;
+                _eventWeather.Add(sample);
+                LiveRoadSurfaceStatus.Text = sample == null
+                    ? _gameWeather.UnavailableReason ?? "Waiting for road surface readings"
+                    : sample.Wet ? "Wet road" : "Dry road";
+            }
+            finally
+            {
+                _readingWeather = false;
+                if (_windowClosed || !_gameRunning)
+                    _gameWeather.Dispose();
+            }
+        }
+
+        private bool UpdateGameProcess()
+        {
+            bool running = AutoEventTracker.GameRunning();
+            if (running == _gameRunning)
+                return false;
+            _gameRunning = running;
+            if (running)
+            {
+                _eventWeather.Reset();
+                _eventBaseline = null;
+                _syncedSave = null;
+                _retrySaveAfter = DateTime.MinValue;
+                LiveEventStatus.Text = "No result captured yet";
+                LogRecorderActivity("TDU2 detected. Waiting to read the active save.",
+                    _liveSaveProfile == null ? "Waiting for a save profile" : "Waiting to read DATA");
+            }
+            else
+            {
+                LogRecorderActivity("TDU2 closed. Checking for a final DATA write.",
+                    _liveSaveProfile == null ? "Waiting for a save profile" : CheckingFinalSave);
+            }
+            UpdateGameStatus();
+            return true;
+        }
+
+        private void UpdateGameStatus()
+        {
+            if (!_gameRunning)
+                GameProcessStatus.Text = "TDU2 not running";
+            else if (_liveSaveProfile?.SourceAvailable != true)
+                GameProcessStatus.Text = "TDU2 detected · save unavailable";
+            else
+                GameProcessStatus.Text = _eventBaseline == null
+                    ? "TDU2 detected · reading save"
+                    : "TDU2 detected · tracking";
+        }
+
+        private void LogRecorderActivity(string message, string phase = null)
+        {
+            if (phase != null)
+                RecorderPhase.Text = phase;
+            if (string.Equals(message, _lastRecorderMessage, StringComparison.Ordinal))
+                return;
+
+            _lastRecorderMessage = message;
+            _recorderLog.Enqueue($"{DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}  {message}");
+            if (_recorderLog.Count > 160)
+                _recorderLog.Dequeue();
+            RecorderLogOutput.Text = string.Join(Environment.NewLine, _recorderLog);
+            if (RecorderLogOutput.IsVisible)
+                RecorderLogOutput.ScrollToEnd();
+            CopyRecorderLogButton.Content = "Copy log";
+        }
+
+        private void RecorderLog_Expanded(object sender, RoutedEventArgs e)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => RecorderLogOutput.ScrollToEnd()));
+        }
+
+        private void CopyRecorderLog_Click(object sender, RoutedEventArgs e)
+        {
+            if (_recorderLog.Count == 0)
+                return;
+            try
+            {
+                Clipboard.SetText(RecorderLogOutput.Text);
+                CopyRecorderLogButton.Content = "Copied";
+            }
+            catch (ExternalException)
+            {
+                CopyRecorderLogButton.Content = "Retry copy";
+            }
+        }
+
+        private void RecentEventCaptures_Click(object sender, RoutedEventArgs e)
+        {
+            if (_liveSaveProfile == null)
+                return;
+            try
+            {
+                AppNotice.Show(this, AutoEventTracker.Recent(connectionString, _liveSaveProfile.ProfileKey),
+                    "Recent results", persistent: true);
+            }
+            catch (SQLiteException ex)
+            {
+                AppNotice.Show(this, ex.Message, "Recent results");
+            }
+        }
+
+        private void SavedBestSplits_Click(object sender, RoutedEventArgs e)
+        {
+            const string title = "Saved best splits";
+            if (_liveSaveProfile == null)
+            {
+                AppNotice.Show(this, "Select a save profile to view its saved best splits.", title, persistent: true);
+                return;
+            }
+            try
+            {
+                int eventId = combo_Track.SelectedItem is DataRowView ? GetSelectedTrackId() : 0;
+                AppNotice.Show(this, AutoEventTracker.SavedBest(connectionString, _liveSaveProfile.ProfileKey, eventId),
+                    title, persistent: true);
+            }
+            catch (SQLiteException ex)
+            {
+                AppNotice.Show(this, ex.Message, title);
+            }
+        }
+
         private async Task CheckLiveSaveAsync()
         {
             var profile = _liveSaveProfile;
@@ -809,14 +978,27 @@ namespace TDU2_Track_Records
                     _syncedSave = null;
                     profile.SourceAvailable = false;
                     UpdateActiveProfileChrome(profile);
+                    UpdateGameStatus();
+                    if (RecorderPhase.Text != "Waiting for DATA")
+                        LogRecorderActivity("The active profile's DATA file could not be found.", "Waiting for DATA");
                     return;
                 }
 
                 var stamp = (file.LastWriteTimeUtc, file.CreationTimeUtc, file.Length);
                 if (_syncedSave == stamp)
+                {
+                    if (!_gameRunning)
+                    {
+                        _eventBaseline = null;
+                        if (RecorderPhase.Text == CheckingFinalSave)
+                            LogRecorderActivity("The last DATA write is already processed.", "Waiting for TDU2");
+                    }
                     return;
+                }
 
                 _liveSaveSyncInProgress = true;
+                if (RecorderPhase.Text != WaitingForStableData)
+                    LogRecorderActivity("DATA detected. Waiting for the file to finish writing.", WaitingForStableData);
                 await Task.Delay(SaveStabilityDelay);
                 if (_windowClosed || !ReferenceEquals(profile, _liveSaveProfile))
                     return;
@@ -824,17 +1006,65 @@ namespace TDU2_Track_Records
                 if (!file.Exists || stamp != (file.LastWriteTimeUtc, file.CreationTimeUtc, file.Length))
                     return;
 
+                LogRecorderActivity("Reading DATA and syncing the active profile.", "Reading DATA…");
                 GarageImportResult result = await SaveGameGarageImport.ImportLiveDataAsync(
                     connectionString, profile.DataPath, requiredActiveProfile: profile.ProfileKey);
                 if (_windowClosed || !ReferenceEquals(profile, _liveSaveProfile))
                     return;
 
+                LiveEventCapture latestCapture = null;
+                bool selectLatestCapture = false;
+                if (result?.EventTracking != null)
+                {
+                    var previous = _eventBaseline;
+                    var current = result.EventTracking;
+                    LogRecorderActivity(previous == null ? "Reading the initial event results from DATA." : "Checking for changed event results.",
+                        "Checking event results…");
+                    int mode = LiveRoadCondition.SelectedIndex;
+                    int? road = mode == 1 || mode == 2 ? (int?)(mode - 1) : null;
+                    var weatherSamples = mode == 3 ? _eventWeather.Snapshot() : null;
+                    var captures = await Task.Run(() =>
+                    {
+                        AutoEventTracker.ArchiveSavedBests(connectionString, profile.ProfileKey, current);
+                        return AutoEventTracker.Observe(connectionString,
+                            profile.ProfileKey, previous, current, stamp.LastWriteTimeUtc, road, weatherSamples);
+                    });
+                    if (_windowClosed || !ReferenceEquals(profile, _liveSaveProfile))
+                        return;
+                    _eventBaseline = _gameRunning ? current : null;
+                    _powerLapsView?.RefreshLiveResults();
+                    foreach (var capture in captures)
+                        LogRecorderActivity(capture.Detail);
+                    if (captures.Count == 0)
+                        LogRecorderActivity(previous == null ? "Saved event results checked. Baseline ready." :
+                            "DATA processed. No new event result found.");
+                    if (captures.Count > 0)
+                    {
+                        latestCapture = captures.Last();
+                        LiveEventStatus.Text = latestCapture.Detail;
+                        selectLatestCapture = captures.Count(capture => capture.AttemptDate == latestCapture.AttemptDate) == 1;
+                    }
+                }
+                else
+                    LogRecorderActivity("DATA processed. This save supplied no event data.");
+                RecorderPhase.Text = _gameRunning ? "Waiting for the next DATA write" : "Waiting for TDU2";
                 _syncedSave = stamp;
                 profile.SourceAvailable = true;
                 UpdateActiveProfileChrome(profile);
+                UpdateGameStatus();
                 ActiveProfileText.ToolTip = $"DATA checked at {DateTime.Now:T}";
                 if (result?.GarageChanged == true)
                     RefreshGarageVehicleChoices();
+                if (latestCapture != null)
+                {
+                    if (selectLatestCapture)
+                        SelectLiveEvent(latestCapture);
+                    if (combo_Track.SelectedItem != null && combo_Class.SelectedItem != null)
+                    {
+                        LoadTrackRecord();
+                        CheckProgress();
+                    }
+                }
                 if (result != null)
                     RefreshSaveViews();
             }
@@ -843,8 +1073,12 @@ namespace TDU2_Track_Records
                 if (!_windowClosed && ReferenceEquals(profile, _liveSaveProfile))
                 {
                     _retrySaveAfter = DateTime.UtcNow.AddSeconds(10);
+                    LogRecorderActivity($"DATA sync failed · {ex.GetType().Name} · {ex.Message}",
+                        "Retrying DATA in 10 seconds");
                     ActiveProfileText.Text = $"Profile: {profile.ProfileName} / Sync retry";
                     ActiveProfileText.ToolTip = ex.Message;
+                    if (_gameRunning)
+                        GameProcessStatus.Text = "TDU2 detected · retrying save";
                 }
             }
             finally
@@ -853,6 +1087,71 @@ namespace TDU2_Track_Records
                 if (!ReferenceEquals(profile, _liveSaveProfile))
                     _ = CheckLiveSaveAsync();
             }
+        }
+
+        private void SelectLiveEvent(LiveEventCapture capture)
+        {
+            if (!capture.Event.HasValue)
+                return;
+            var detected = capture.Event.Value;
+            var allClasses = combo_Class.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.Value == "");
+            if (allClasses == null)
+                return;
+            if (!(combo_Track.SelectedItem is DataRowView selected) || Convert.ToInt32(selected["id"]) != detected.Id)
+            {
+                var island = combo_Island.Items.OfType<System.Windows.Controls.ComboBoxItem>()
+                    .FirstOrDefault(item => string.Equals(item.Content?.ToString(), detected.Island, StringComparison.OrdinalIgnoreCase));
+                if (island == null)
+                    return;
+
+                combo_Island.SelectedItem = island;
+                if (combo_Class.SelectedItem == null)
+                    combo_Class.SelectedItem = allClasses;
+                if (!SelectLiveTrack(detected.Id, detected.Type))
+                {
+                    if (combo_Class.SelectedItem == allClasses)
+                        return;
+                    combo_Class.SelectedItem = allClasses;
+                    if (!SelectLiveTrack(detected.Id, detected.Type))
+                        return;
+                }
+            }
+
+            var car = FindLiveVehicle(capture);
+            if (car == null && capture.VehicleModel.HasValue && combo_Class.SelectedItem != allClasses)
+            {
+                combo_Class.SelectedItem = allClasses;
+                if (!SelectLiveTrack(detected.Id, detected.Type))
+                    return;
+                car = FindLiveVehicle(capture);
+            }
+            combo_Vehicle.SelectedItem = car;
+            if (capture.RoadCondition == 0 || capture.RoadCondition == 1)
+                cb_conditions.IsChecked = capture.RoadCondition == 1;
+        }
+
+        private DataRowView FindLiveVehicle(LiveEventCapture capture)
+        {
+            if (!capture.VehicleModel.HasValue || string.IsNullOrEmpty(capture.VehicleVin))
+                return null;
+            var cars = combo_Vehicle.Items.OfType<DataRowView>()
+                .Where(car => Convert.ToInt32(car["id"]) == capture.VehicleModel.Value &&
+                    string.Equals(car["garage_vin"] as string, capture.VehicleVin, StringComparison.Ordinal))
+                .Take(2).ToList();
+            return cars.Count == 1 ? cars[0] : null;
+        }
+
+        private bool SelectLiveTrack(int eventId, string eventType)
+        {
+            var type = combo_Type.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => string.Equals(item.Value, eventType, StringComparison.Ordinal));
+            if (type == null)
+                return false;
+            combo_Type.SelectedItem = type;
+            var track = combo_Track.Items.OfType<DataRowView>()
+                .FirstOrDefault(row => Convert.ToInt32(row["id"]) == eventId);
+            combo_Track.SelectedItem = track;
+            return track != null;
         }
 
         private void RefreshSaveViews()
@@ -864,6 +1163,12 @@ namespace TDU2_Track_Records
                 houseView.RefreshSaveOwnership();
             if (_embeddedViews.TryGetValue("DealershipsWindow", out view) && view.Window is dealerships dealerView)
                 dealerView.RefreshSaveOwnership();
+        }
+
+        internal void RefreshHouseRatingOrder()
+        {
+            if (_embeddedViews.TryGetValue("HousesWindow", out EmbeddedViewState view) && view.Window is houses houseView)
+                houseView.RefreshRatingOrder();
         }
 
         private DataRowView GetSelectedVehicleRow()
@@ -1407,11 +1712,16 @@ namespace TDU2_Track_Records
                             INSERT INTO records
                                 (trackId, carName, carClass, conditions, orientation, raceType, score,
                                  Total_Time, Average_Lap, Average_Speed_Metric, Average_Speed_Imperial,
-                                 garageVehicleId, timestamp)
+                                 garageVehicleId, vehicleVin, vehicleProfileKey, recordProfileKey, timestamp)
                             VALUES
                                 (@TrackId, @CarName, @CarClass, @Conditions, @Orientation, @RaceType, @Score,
                                  @TotalTime, @AverageLap, @MetricAverageSpeed, @ImperialAverageSpeed,
-                                 @GarageVehicleId, CURRENT_TIMESTAMP);";
+                                 @GarageVehicleId,
+                                 (SELECT vin FROM garage_vehicles WHERE id=@GarageVehicleId AND is_present=1),
+                                 (SELECT profile_key FROM garage_vehicles
+                                    WHERE id=@GarageVehicleId AND is_present=1 AND vin IS NOT NULL),
+                                 (SELECT profile_key FROM save_profiles WHERE is_active=1 LIMIT 1),
+                                 CURRENT_TIMESTAMP);";
                         using (var insertCommand = new SQLiteCommand(insertQuery, dbConn, transaction))
                         {
                             insertCommand.Parameters.AddWithValue("@TrackId", trackId);
@@ -1431,7 +1741,7 @@ namespace TDU2_Track_Records
                         }
 
                         using (var trackCommand = new SQLiteCommand(
-                            "UPDATE tracks SET Runs = COALESCE(Runs, 0) + 1 WHERE id = @TrackId", dbConn, transaction))
+                            "UPDATE events SET Runs = COALESCE(Runs, 0) + 1 WHERE id = @TrackId", dbConn, transaction))
                         {
                             trackCommand.Parameters.AddWithValue("@TrackId", trackId);
                             if (trackCommand.ExecuteNonQuery() != 1)
@@ -1595,10 +1905,10 @@ namespace TDU2_Track_Records
                         : null;
                     var timed = speedTrap ? null : EventCatalog.ReadTimedBest(connection, trackId, selectedClass);
                     txt_lrec.Text = best?.Speed ?? timed?.Time ?? "No Record";
-                    txt_lrecCar.Text = best?.Car ?? timed?.Car ?? "No Record";
-                    int? weather = best?.Weather ?? timed?.Weather;
-                    weatherS_lrec.Visibility = weather == 0 ? Visibility.Visible : Visibility.Collapsed;
-                    weatherR_lrec.Visibility = weather == 1 ? Visibility.Visible : Visibility.Collapsed;
+                    string car = best?.Car ?? timed?.Car;
+                    txt_lrecCar.Text = car == null ? "No Record" : $"{car} · {best?.Profile ?? timed?.Profile}";
+                    int? road = best?.Weather ?? timed?.Weather;
+                    Surface_lrec.Text = road.HasValue ? EventWeather.SurfaceName(road) : string.Empty;
                     bool hasOrientation = GetRecordOrientation().HasValue;
                     orientationC_lrec.Visibility = hasOrientation && timed?.Orientation == 0 ? Visibility.Visible : Visibility.Collapsed;
                     orientationA_lrec.Visibility = hasOrientation && timed?.Orientation == 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -1662,8 +1972,7 @@ namespace TDU2_Track_Records
                 RaceLength_Distance_Unit.Text = string.Empty;
                 TrackRecordGroupbox.Visibility = Visibility.Collapsed;
                 txt_lrecCar.Text = string.Empty;
-                weatherS_lrec.Visibility = Visibility.Collapsed;
-                weatherR_lrec.Visibility = Visibility.Collapsed;
+                Surface_lrec.Text = string.Empty;
                 orientationC_lrec.Visibility = Visibility.Collapsed;
                 orientationA_lrec.Visibility = Visibility.Collapsed;
                 PointsGroupBox.Visibility = Visibility.Collapsed;
@@ -1751,24 +2060,24 @@ namespace TDU2_Track_Records
             long? garageVehicleId = GetSelectedGarageVehicleId();
             int? trackId = combo_Track.SelectedItem == null ? (int?)null : GetSelectedTrackId();
             string garageOdoColumn = SI == "Metric" ? "odometer_metric" : "odometer_imperial";
-            bool speedTrap = IsSelectedSpeedTrap();
-            string personalBest = speedTrap
-                ? $"MAX(CASE WHEN score IS NULL THEN {EventCatalog.AverageSpeedColumn} END)"
-                : $"(SELECT TRIM(r.Total_Time) FROM vehicle_runs r WHERE {EventCatalog.TimedRecordFilter} " +
-                  $"ORDER BY {EventCatalog.TimedBestOrder} LIMIT 1)";
 
             string query = $@"
                 WITH vehicle_runs AS (
-                    SELECT id, Total_Time, Average_Speed_Metric, Average_Speed_Imperial, score
+                    SELECT id
                     FROM records
                     WHERE trackId=@TrackId AND conditions=@Conditions AND (@Orientation IS NULL OR orientation=@Orientation)
-                      AND ((@GarageVehicleId IS NOT NULL AND garageVehicleId=@GarageVehicleId)
-                           OR (garageVehicleId IS NULL AND carName=@VehicleName))
+                      AND ((vehicleVin IS NOT NULL AND EXISTS (
+                              SELECT 1 FROM garage_vehicles g
+                              WHERE g.id=@GarageVehicleId AND g.is_present=1
+                                AND g.vin=records.vehicleVin AND g.profile_key=records.vehicleProfileKey))
+                           OR (vehicleVin IS NULL AND
+                               ((@GarageVehicleId IS NOT NULL AND garageVehicleId=@GarageVehicleId)
+                                OR (garageVehicleId IS NULL AND carName=@VehicleName))))
                 )
                 SELECT (SELECT g.{garageOdoColumn} FROM garage_vehicles g
                         JOIN save_profiles p ON p.profile_key=g.profile_key AND p.is_active=1
                         WHERE g.id=@GarageVehicleId AND g.is_present=1 AND g.odometer_from_save=1),
-                       {personalBest}, COUNT(*), MAX(score)
+                       COUNT(*)
                 FROM vehicle_runs;";
 
             try
@@ -1794,21 +2103,15 @@ namespace TDU2_Track_Records
                                 txt_odometer.Text = reader.IsDBNull(0) ? "—" :
                                     Convert.ToDouble(reader[0], CultureInfo.InvariantCulture).ToString("F2", CultureInfo.CurrentCulture);
 
-                                if (!trackId.HasValue)
-                                    txt_carPB.Text = "";
-                                else if (!reader.IsDBNull(1))
-                                    txt_carPB.Text = speedTrap
-                                        ? EventCatalog.FormatSpeedTrapResult(Convert.ToDouble(reader[1]))
-                                        : reader.GetString(1);
-                                else if (speedTrap && !reader.IsDBNull(3))
-                                    txt_carPB.Text = EventCatalog.FormatSpeedTrapResult(Convert.ToDouble(reader[3]), legacy: true);
-                                else
-                                    txt_carPB.Text = "No Record";
-
-                                txt_rRan.Text = trackId.HasValue ? reader.GetInt32(2).ToString() : "";
+                                txt_rRan.Text = trackId.HasValue ? reader.GetInt32(1).ToString() : "";
                             }
                         }
                     }
+                    var selectedType = combo_Type.SelectedItem as ComboBoxItem;
+                    txt_carPB.Text = trackId.HasValue && selectedType != null
+                        ? EventCatalog.ReadVehicleBest(dbConn, trackId.Value, selectedType.Value,
+                            Convert.ToInt32(vehicle["id"]), vehicleName, garageVehicleId, orientation) ?? "No Record"
+                        : "";
                 }
             }
             catch (Exception ex)
@@ -1818,59 +2121,31 @@ namespace TDU2_Track_Records
             }
         }
 
-        private void CheckProgress(SQLiteConnection dbConn = null)
+        private void CheckProgress()
         {
-            if (combo_Track.SelectedIndex == -1) { return; }
+            if (!(combo_Track.SelectedItem is DataRowView track) ||
+                !(combo_Class.SelectedItem is ComboBoxItem selectedClass) ||
+                !(combo_Type.SelectedItem is ComboBoxItem selectedType))
+                return;
             txt_Progress_1.Text = "";
             txt_Progress_2.Text = "";
-
-            if (TrackProgressGroupBox.Visibility != Visibility.Visible)
-            {
-                TrackProgressGroupBox.Visibility = Visibility.Visible;
-            }
-
-
-            int trackId = GetSelectedTrackId();
-            int conditions = cb_conditions.IsChecked == true ? 1 : 0;
-            int? orientation = GetRecordOrientation();
-
-            ComboBoxItem selectedClass = (ComboBoxItem)combo_Class.SelectedItem;
-            string param = selectedClass.Value.ToString();
-
-            double percentage;
-
-            bool localConnection = false;
-            if (dbConn == null)
-            {
-                dbConn = new SQLiteConnection(connectionString);
-                dbConn.Open();
-                localConnection = true;
-            }
-
+            TrackProgressGroupBox.Visibility = Visibility.Visible;
             try
             {
-                string effectiveClass;
-                string restrictedVehicleName;
-                GetProgressRestriction((DataRowView)combo_Track.SelectedItem, param, out effectiveClass, out restrictedVehicleName);
-
-                int recordsCount = GetRecordCount(dbConn, trackId, conditions, orientation, effectiveClass, restrictedVehicleName);
-                int carsCount = GetCarsCount(dbConn, effectiveClass, restrictedVehicleName);
-
-                percentage = carsCount == 0 ? 0 : (recordsCount / (double)carsCount) * 100;
-
-                txt_Progress_1.Text = $"{recordsCount}/{carsCount}";
-                txt_Progress_2.Text = recordsCount > 0 ? $"{Math.Round(percentage, 2)}%" : "0%";
+                using (var connection = new SQLiteConnection(connectionString))
+                {
+                    connection.Open();
+                    GetProgressRestriction(track, selectedClass.Value, out string effectiveClass, out string restrictedCar);
+                    var progress = EventCatalog.ReadCarProgress(connection, GetSelectedTrackId(),
+                        selectedType.Value, GetRecordOrientation(), effectiveClass, restrictedCar);
+                    double percentage = progress.Eligible == 0 ? 0 : 100d * progress.Completed / progress.Eligible;
+                    txt_Progress_1.Text = $"{progress.Completed}/{progress.Eligible}";
+                    txt_Progress_2.Text = $"{Math.Round(percentage, 2)}%";
+                }
             }
             catch (Exception ex)
             {
                 AppNotice.Show(this, "Error: " + ex.ToString());
-            }
-            finally
-            {
-                if (localConnection && dbConn != null)
-                {
-                    dbConn.Close();
-                }
             }
         }
 
@@ -1888,60 +2163,6 @@ namespace TDU2_Track_Records
             if (!selectedFitsFamily)
                 effectiveClass = trackClass;
         }
-
-        private int GetRecordCount(SQLiteConnection dbConn, int trackId, int conditions, int? orientation,
-            string effectiveClass, string restrictedVehicleName)
-        {
-            const string query = @"
-                SELECT COUNT(DISTINCT r.carName)
-                FROM records r
-                INNER JOIN vehicles v ON v._vehicle_name = r.carName
-                JOIN displayed_vehicle_ownership ownership ON ownership.id=v.id
-                WHERE r.trackId = @TrackId
-                  AND r.conditions = @Conditions
-                  AND (@Orientation IS NULL OR r.orientation = @Orientation)
-                  AND v._is_active = 'true'
-                  AND ownership.is_owned = 'true'
-                  AND (@VehicleName = '' OR v._vehicle_name = @VehicleName)
-                  AND (
-                        @Class = ''
-                        OR UPPER(v._vehiclecategory_name) = UPPER(@Class)
-                        OR (LENGTH(@Class) = 1 AND UPPER(v._vehiclecategory_name) LIKE UPPER(@Class) || '%')
-                      );";
-
-            using (var cmd = new SQLiteCommand(query, dbConn))
-            {
-                cmd.Parameters.AddWithValue("@TrackId", trackId);
-                cmd.Parameters.AddWithValue("@Conditions", conditions);
-                cmd.Parameters.AddWithValue("@Orientation", orientation.HasValue ? (object)orientation.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("@Class", effectiveClass ?? string.Empty);
-                cmd.Parameters.AddWithValue("@VehicleName", restrictedVehicleName ?? string.Empty);
-                return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
-            }
-        }
-
-        private int GetCarsCount(SQLiteConnection dbConn, string effectiveClass, string restrictedVehicleName)
-        {
-            const string query = @"
-                SELECT COUNT(*)
-                FROM vehicles v JOIN displayed_vehicle_ownership ownership ON ownership.id=v.id
-                WHERE _is_active = 'true'
-                  AND ownership.is_owned = 'true'
-                  AND (@VehicleName = '' OR _vehicle_name = @VehicleName)
-                  AND (
-                        @Class = ''
-                        OR UPPER(_vehiclecategory_name) = UPPER(@Class)
-                        OR (LENGTH(@Class) = 1 AND UPPER(_vehiclecategory_name) LIKE UPPER(@Class) || '%')
-                      );";
-
-            using (var cmd = new SQLiteCommand(query, dbConn))
-            {
-                cmd.Parameters.AddWithValue("@Class", effectiveClass ?? string.Empty);
-                cmd.Parameters.AddWithValue("@VehicleName", restrictedVehicleName ?? string.Empty);
-                return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
-            }
-        }
-
 
         // Select all text when the TextBox receives keyboard focus
         private void TextBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -1966,31 +2187,47 @@ namespace TDU2_Track_Records
         private void Btn_TrackInfo_Click(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
-            if (!(combo_Track.SelectedItem is DataRowView track))
+            if (!(combo_Track.SelectedItem is DataRowView track) ||
+                !(combo_Type.SelectedItem is ComboBoxItem eventType))
             {
                 AppNotice.Show(this, "Select a track to see its records.", "Track records");
                 return;
             }
 
-            int trackId = GetSelectedTrackId();
+            string operation = "Load event records";
             try
             {
+                int trackId = GetSelectedTrackId();
+                string eventName = track["Name"].ToString();
+                operation = $"Load event records for {eventName} (ID {trackId}, {eventType.Value})";
                 int totalRuns;
                 using (var connection = new SQLiteConnection(connectionString))
-                using (var command = new SQLiteCommand("SELECT COALESCE(Runs, 0) FROM tracks WHERE id=@TrackId;", connection))
+                using (var command = new SQLiteCommand("SELECT COALESCE(Runs, 0) FROM events WHERE id=@TrackId;", connection))
                 {
                     connection.Open();
                     command.Parameters.AddWithValue("@TrackId", trackId);
                     totalRuns = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
                 }
 
-                var bests = EventCatalog.ReadEventBests(connectionString, trackId, track["RaceType"].ToString());
-                string results = bests.ByClass.Count == 0 ? bests.Overall ?? "No records yet." : string.Join("\n", bests.ByClass);
-                AppNotice.Show(this, $"Track Name: {track["Name"]}\nTotal Runs: {totalRuns}\n\n{results}", "Track Records");
+                var bests = EventCatalog.ReadEventBests(connectionString, trackId, eventType.Value);
+                var results = new List<string>();
+                if (bests.ByClass.Count > 0)
+                    results.Add("Best by class\n" + string.Join("\n", bests.ByClass));
+                else if (bests.Overall != null)
+                    results.Add(bests.Overall);
+                if (bests.ByProfile.Count > 0)
+                    results.Add("Best recorded results by profile\n" + string.Join("\n", bests.ByProfile));
+                var savedBests = EventCatalog.ReadSavedProfileBests(connectionString, trackId);
+                if (savedBests.Count > 0)
+                    results.Add("In-game bests by profile (conditions unknown)\n" + string.Join("\n", savedBests));
+                string details = results.Count == 0 ? "No records yet." : string.Join("\n\n", results);
+                AppNotice.Show(this, $"{eventName}\n{totalRuns} recorded runs\n\n{details}",
+                    "Event Records", persistent: true);
             }
-            catch (SQLiteException ex)
+            catch (Exception ex)
             {
-                AppNotice.Show(this, ex.Message, "Track records could not be loaded");
+                AppNotice.Show(this, AppError.Report("TR-EVENT-INFO", operation, ex),
+                    "Event records could not be loaded", persistent: true, copyable: true);
             }
         }
 
@@ -2000,17 +2237,6 @@ namespace TDU2_Track_Records
                 VehicleImagePreview.Show(this, VehiclePreviewImage.Source, vehicle["_vehicle_name"].ToString());
         }
 
-        private void cb_conditions_StateChanged(object sender, RoutedEventArgs e)
-        {
-            if (cb_conditions.IsChecked == false)
-            {
-                cb_weather.IsChecked = false;
-            }
-            else
-            {
-                cb_weather.IsChecked = true;
-            }
-        }
         private void cb_orientation_StateChanged(object sender, RoutedEventArgs e)
         {
             if (cb_orientation.IsChecked == false)
@@ -2021,18 +2247,6 @@ namespace TDU2_Track_Records
             {
                 txt_orientation.IsChecked = true;
             }
-        }
-        private void cb_weather_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-        {
-            if (cb_conditions.IsChecked == false)
-            {
-                cb_conditions.IsChecked = true;
-            }
-            else
-            {
-                cb_conditions.IsChecked = false;
-            }
-
         }
         private void txt_orientation_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
@@ -2074,22 +2288,16 @@ namespace TDU2_Track_Records
             retry.IsChecked = retry.IsChecked != true;
         }
 
-        private void cb_weather_Click(object sender, RoutedEventArgs e)
-        {
-            if (cb_conditions.IsChecked == false)
-            {
-
-                cb_conditions.IsChecked = true;
-            }
-            else
-            {
-                cb_conditions.IsChecked = false;
-            }
-        }
-
         void DataGrid_LoadingRow(object sender, DataGridRowEventArgs e)
         {
             e.Row.Header = (e.Row.GetIndex() + 1).ToString();
+        }
+
+        private void VehicleManager_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+#if !PUBLIC_BUILD
+            OpenEmbeddedWindow<Vehicle>("VehicleWindow", VehicleNavButton);
+#endif
         }
 
         internal void ShowEventsView()
@@ -2105,6 +2313,7 @@ namespace TDU2_Track_Records
             _activeEmbeddedViewIdentifier = null;
             SetActiveNavigation(EventsNavButton);
             UpdateHudStatus();
+            CheckProgress();
         }
 
         private void OpenEmbeddedWindow<T>(string windowIdentifier, Border navigationButton) where T : Window, new()
@@ -2131,6 +2340,9 @@ namespace TDU2_Track_Records
                 bool useResponsiveLayout =
                     childWindow is houses || childWindow is dealerships ||
                     childWindow is ObjectivesWindow || childWindow is SettingsWindow;
+#if !PUBLIC_BUILD
+                useResponsiveLayout = useResponsiveLayout || childWindow is Drag;
+#endif
 
                 if (useResponsiveLayout)
                 {
@@ -2189,7 +2401,7 @@ namespace TDU2_Track_Records
         {
             string[] chromeNames =
             {
-                "Minimize_Button", "Close_Button", "MinimizeButton", "CloseButton", "Settings_Button"
+                "Minimize_Button", "Close_Button", "MinimizeButton", "CloseButton", "Settings_Button", "DragWindowControls"
             };
 
             foreach (string name in chromeNames)
@@ -2296,7 +2508,8 @@ namespace TDU2_Track_Records
 
             SizeToContent = SizeToContent.Manual;
             WindowState = WindowState.Normal;
-            ResizeMode = ResizeMode.NoResize;
+            // Keep the native minimize command available while the window fills the work area.
+            ResizeMode = ResizeMode.CanMinimize;
             _isWorkAreaMaximized = true;
 
             if (!FitClientAreaToCurrentMonitor())
@@ -2386,6 +2599,9 @@ namespace TDU2_Track_Records
         {
             _windowClosed = true;
             _liveSaveTimer.Stop();
+            _gameProcessTimer.Stop();
+            if (!_readingWeather)
+                _gameWeather.Dispose();
             base.OnClosed(e);
 
             // Embedded pages retain their original Window objects so their
@@ -2395,6 +2611,94 @@ namespace TDU2_Track_Records
                 Application.Current.Shutdown();
         }
 
+        private void OpenChildWindow<T>(string windowIdentifier) where T : Window, new()
+        {
+            var childWindow = new T();
+            childWindow.Owner = this;
+
+            // Get the screen dimensions
+            var screenWidth = SystemParameters.PrimaryScreenWidth;
+            var screenHeight = SystemParameters.PrimaryScreenHeight;
+
+            double targetLeft, targetTop;
+
+            // Check if the window has a remembered position
+            if (lastWindowPositions.ContainsKey(windowIdentifier))
+            {
+                // Restore the remembered position
+                (targetLeft, targetTop) = lastWindowPositions[windowIdentifier];
+            }
+            else
+            {
+                // Determine position based on windowIdentifier
+                if (windowIdentifier == "SettingsWindow")
+                {
+                    // Position settings to the right of the main window.
+                    targetLeft = this.Left + this.Width + 10; // Right of the main window
+                    targetTop = this.Top + (this.Height - childWindow.Height) / 2; // Vertically centered with respect to the main window
+                }
+                else if (windowIdentifier == "EventWindow")
+                {
+                    // The Add Event dialog is a full form, so center it over the main window.
+                    targetLeft = this.Left + (this.ActualWidth - childWindow.Width) / 2;
+                    targetTop = this.Top + (this.ActualHeight - childWindow.Height) / 2;
+                }
+                else
+                {
+                    // Center the child window for other windows
+                    targetLeft = (screenWidth - childWindow.Width) / 2;
+                    targetTop = (screenHeight - childWindow.Height) / 2;
+                }
+            }
+            // Special handling for "DragWindow" or similar identifiers
+            if (windowIdentifier.StartsWith("Drag"))
+            {
+                // Ensure the window starts higher to prevent it from going off the bottom of the screen
+                targetTop -= 300;
+            }
+
+            // Adjust the position to ensure it's within screen bounds
+            if (targetLeft + childWindow.Width > screenWidth)
+            {
+                targetLeft = screenWidth - childWindow.Width; // Prevent going off-screen to the right
+            }
+            if (targetLeft < 0)
+            {
+                targetLeft = 0; // Prevent going off-screen to the left
+            }
+            if (targetTop + childWindow.Height > screenHeight)
+            {
+                targetTop = screenHeight - childWindow.Height; // Prevent going off-screen down
+            }
+            if (targetTop < 0)
+            {
+                targetTop = 0; // Prevent going off-screen up
+            }
+
+            // Set the window position
+            childWindow.Left = targetLeft;
+            childWindow.Top = targetTop;
+
+            // Subscribe to the closed event to remember the position
+            childWindow.Closed += (sender, e) => ChildWindow_Closed(sender, windowIdentifier);
+
+            // Show the child window
+            childWindow.ShowDialog();
+        }
+
+
+        private void ChildWindow_Closed(object sender, string windowIdentifier)
+        {
+            if (sender is Window childWindow)
+            {
+                lastWindowPositions[windowIdentifier] = (childWindow.Left, childWindow.Top);
+            }
+
+            // Additional logic when the window is closed, if needed
+            if (windowIdentifier == "EventWindow") {
+            RefreshRaceTypeComboBox();
+            }
+        }
         private void PowerLaps_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
@@ -2408,6 +2712,12 @@ namespace TDU2_Track_Records
             ShowEventsView();
         }
 
+        private void Drag_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+#if !PUBLIC_BUILD
+            OpenEmbeddedWindow<Drag>("DragWindow", DragNavButton);
+#endif
+        }
         private void Objectives_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             OpenEmbeddedWindow<ObjectivesWindow>("ObjectivesWindow", ObjectivesNavButton);

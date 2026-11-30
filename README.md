@@ -25,6 +25,18 @@ catalogue. Hover over a swatch for the game’s finish name and extra cost.
 Stripes, sideblades, metallic, pearl, and texture effects can look different in
 game. A question mark indicates that the main body colour could not be resolved.
 
+## Live event recording
+
+With Track Records open, start TDU2 and use **Live game** on the Events tab
+to see recorder activity and review recent results. Power Laps shows saved
+results by profile and car. Click a row to compare checkpoints or review speed
+camera readings when the game saved that data for the run.
+
+The automatic road-surface mode records Mixed when it can estimate dry and wet
+portions across the run. A finish-only reading is shown separately and leaves
+the whole-run surface unverified. Vehicle Record PB includes captured results
+for the selected car's VIN.
+
 ## Updates and database maintenance
 
 Settings has an on-demand check for GitHub releases, verified update downloads,
@@ -33,6 +45,19 @@ in a separate folder beside the active database. For releases that include
 individual update assets, Track Records downloads only files whose SHA-256 hashes
 differ from the installed files. The Windows ZIP is the fallback. A schema
 comparison suggests a data migration when a release expects a different schema.
+
+## House photos and map details
+
+The optional local house media pack adds the three real-estate photos, area badges,
+furniture counts and a road map with each property marked. Generate it from your
+installed game using Python with Pillow (`python -m pip install Pillow`):
+
+```powershell
+python tools/export_house_media.py "C:\path\to\Test Drive Unlimited 2" "C:\path\to\Track Records\HouseMedia"
+```
+
+Place `HouseMedia` beside the executable. The bundled exterior photos are used
+when the local pack is unavailable.
 
 ## Build from source
 

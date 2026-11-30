@@ -20,7 +20,7 @@ namespace TDU2_Track_Records
         public string DriveName { get; set; }
         public string HouseStoredNameIbiza { get; set; }
         public string HouseStoredNameHawaii { get; set; }
-        public string VehicleFrontTires { get; set; }
+        public string VehicleFrontTires { get; set; } 
         public string VehicleRearTires { get; set; }
         public string VehiclePrice { get; set; }
         public string VehicleEngineDisplacement { get; set; }

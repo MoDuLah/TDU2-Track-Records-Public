@@ -194,18 +194,6 @@ namespace TDU2_Track_Records.Properties {
         
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("3")]
-        public int dealershipColumns {
-            get {
-                return ((int)(this["dealershipColumns"]));
-            }
-            set {
-                this["dealershipColumns"] = value;
-            }
-        }
-        
-        [global::System.Configuration.UserScopedSettingAttribute()]
-        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("en")]
         public string Language {
             get {
@@ -249,6 +237,18 @@ namespace TDU2_Track_Records.Properties {
             }
             set {
                 this["saveCheckIntervalSeconds"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool houseRatingDescending {
+            get {
+                return ((bool)(this["houseRatingDescending"]));
+            }
+            set {
+                this["houseRatingDescending"] = value;
             }
         }
 

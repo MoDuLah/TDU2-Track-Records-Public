@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Data.SQLite;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using TDU2_Track_Records.Properties;
 using TDU2_Track_Records.Classes;
 
@@ -62,6 +65,8 @@ namespace TDU2_Track_Records
             };
             locationMenu = new LocationMenu(LocationMenus, LocationSearchBox, LocationCountText,
                 new List<LocationMenu.Location>(), "GARAGES", ShowLocation);
+            HouseName.NavigationRequested += direction => locationMenu.MoveSelection(direction);
+            LocationSearchBox.TextChanged += (sender, args) => UpdateHouseNavigation();
             RefreshSaveOwnership();
         }
 
@@ -80,9 +85,33 @@ namespace TDU2_Track_Records
             bool hasLocation = location != null && LoadVehicles(location.Name);
             HouseName.Visibility = hasLocation ? Visibility.Visible : Visibility.Collapsed;
             VehiclesScrollViewer.Visibility = HouseName.Visibility;
+            UpdateHouseNavigation();
             if (!hasLocation)
                 ClearGarageCards();
             VehiclesScrollViewer.ScrollToTop();
+        }
+
+        private void UpdateHouseNavigation() =>
+            HouseName.SetNavigationAvailable(locationMenu.CanMoveSelection);
+
+        private void HousesRoot_Loaded(object sender, RoutedEventArgs e)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (HousesRoot.IsVisible && !HousesRoot.IsKeyboardFocusWithin)
+                    HousesRoot.Focus();
+            }));
+        }
+
+        private void HousesRoot_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if ((e.Key != Key.Left && e.Key != Key.Right) || Keyboard.Modifiers != ModifierKeys.None ||
+                HouseName.Visibility != Visibility.Visible || ImagePreviewOverlay.IsVisible ||
+                LocationMenus.IsKeyboardFocusWithin || e.OriginalSource is TextBoxBase ||
+                e.OriginalSource is ComboBox || e.OriginalSource is MenuItem)
+                return;
+
+            e.Handled = locationMenu.MoveSelection(e.Key == Key.Left ? -1 : 1);
         }
 
         private void VehicleSearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -250,10 +279,16 @@ namespace TDU2_Track_Records
                 VehiclesScrollViewer.ScrollToVerticalOffset(offset);
         }
 
+        internal void RefreshRatingOrder()
+        {
+            if (vehicleSearch.Length == 0)
+                RefreshSaveOwnership();
+        }
+
         private List<LocationMenu.Location> ReadOwnedLocations()
         {
-            var locations = new List<LocationMenu.Location>();
-            string query = "SELECT h.Name, h.Island " + OwnedHouseSource + @"
+            var houses = new List<(LocationMenu.Location Location, int Rating)>();
+            string query = "SELECT h.Name, h.Island, COALESCE(h.Stars, 0) AS Rating " + OwnedHouseSource + @"
                 AND (@Search='' OR
                     (p.profile_key IS NOT NULL AND EXISTS (
                         SELECT 1 FROM garage_vehicles g
@@ -271,7 +306,7 @@ namespace TDU2_Track_Records
                           AND (v._vehicle_name LIKE @Pattern COLLATE NOCASE
                                OR v._brand_name LIKE @Pattern COLLATE NOCASE
                                OR v._modelfull_name LIKE @Pattern COLLATE NOCASE)
-                    ))) ORDER BY h.id";
+                    )))";
             using (var connection = new SQLiteConnection(connectionString))
             using (var command = new SQLiteCommand(query, connection))
             {
@@ -281,10 +316,19 @@ namespace TDU2_Track_Records
                 using (var reader = command.ExecuteReader())
                 {
                     while (reader.Read())
-                        locations.Add(new LocationMenu.Location(reader["Name"].ToString(), reader["Island"].ToString(), false));
+                    {
+                        var location = new LocationMenu.Location(reader["Name"].ToString(), reader["Island"].ToString());
+                        houses.Add((location, Convert.ToInt32(reader["Rating"])));
+                    }
                 }
             }
-            return locations;
+            int ratingDirection = Settings.Default.houseRatingDescending ? -1 : 1;
+            return houses.OrderBy(house => house.Location.Island == "Ibiza" ? 0 : 1)
+                .ThenBy(house => HouseOverview.FindArea(house.Location.Island, house.Location.Name) ?? int.MaxValue)
+                .ThenBy(house => house.Rating * ratingDirection)
+                .ThenBy(house => house.Location.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select(house => house.Location)
+                .ToList();
         }
 
         private bool LoadVehicles(string houseNameSelection)
@@ -306,21 +350,9 @@ namespace TDU2_Track_Records
                     {
                         if (reader.Read())
                         {
-                            // Set house details
-                            HouseNameText.Text = reader["Name"].ToString();
-                            HouseRating.Text = reader["Stars"].ToString();
-                            HousePrice.Text = "$" + Convert.ToInt32(reader["Price"]).ToString("N0");
                             int houseMaxSlot = Convert.ToInt32(reader["Slots"]);
-                            HouseMaxSlots.Text = houseMaxSlot.ToString();
-
-                            // Load house image from file system
-                            string houseName = reader["Name"].ToString().ToLower();
-                            if (houseName.Contains("yacht"))
-                            {
-                                houseName = island == "Ibiza" ? "yachtibiza" : "yachthawaii";
-                            }
-                            BitmapImage imagePath = new BitmapImage(new Uri("/Images/houses/" + houseName + ".png", UriKind.Relative));
-                            HouseImage.Source = imagePath;
+                            HouseName.ShowHouse(reader["Name"].ToString(), island, Convert.ToInt32(reader["Stars"]),
+                                Convert.ToInt32(reader["Price"]), houseMaxSlot);
 
                             if (reader["profile_key"] != DBNull.Value)
                             {
@@ -495,7 +527,7 @@ namespace TDU2_Track_Records
 
         private void UpdateGarageColumns(double width)
         {
-            int columns = VehicleListingCard.ColumnCount(width, Settings.Default.dealershipColumns);
+            int columns = VehicleListingCard.ColumnCount(width);
             if (garageColumns == columns)
                 return;
 

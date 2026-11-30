@@ -2,10 +2,12 @@ using System;
 using System.Data.SQLite;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media.Imaging;
 using System.Windows.Media;
 using TDU2_Track_Records.Properties;
 using System.Windows.Input;
+using System.Collections.Generic;
 using System.IO;
 using System.Windows.Threading;
 using System.Threading.Tasks;
@@ -18,7 +20,6 @@ namespace TDU2_Track_Records
         readonly string connectionString = Settings.Default.connectionString;
         public string distance, speed;
         readonly string SI = Settings.Default.system;
-        public int dealershipColumn = Settings.Default.dealershipColumns;
         private static double lastcardLeft;
         private static double lastcardTop;
         private readonly LocationMenu locationMenu;
@@ -35,15 +36,24 @@ namespace TDU2_Track_Records
                 searchTimer.Stop();
                 await UpdateVehicleSearchAsync();
             };
-            var locations = LocationMenu.ReadLocations(connectionString,
-                "SELECT Name, Island FROM dealerships ORDER BY id", separateCasinoShowrooms: true);
+            var locations = LocationMenu.ReadLocations(connectionString, $@"
+                WITH locations AS (
+                    SELECT Name, Island FROM dealerships
+                    WHERE Island IN ('Ibiza', 'Hawaii') AND NOT {DealershipStock.CasinoLocation}
+                    UNION ALL
+                    SELECT 'Casino', 'Casino'
+                    WHERE EXISTS (SELECT 1 FROM dealerships WHERE {DealershipStock.CasinoLocation})
+                )
+                SELECT Name, Island FROM locations
+                ORDER BY CASE Island WHEN 'Ibiza' THEN 0 WHEN 'Hawaii' THEN 1 ELSE 2 END, Name COLLATE NOCASE;");
             locationMenu = new LocationMenu(LocationMenus, LocationSearchBox, LocationCountText,
                 locations, "LOCATIONS", ShowLocation, includeCasino: true);
-            VehiclesStackPanel.Columns = VehicleListingCard.ColumnCount(0, dealershipColumn);
+            LocationSearchBox.TextChanged += (sender, args) => UpdateDealershipNavigation();
+            VehiclesStackPanel.Columns = VehicleListingCard.ColumnCount(0);
             VehiclesScrollViewer.SizeChanged += (sender, args) =>
             {
                 if (args.WidthChanged && args.NewSize.Width > 0)
-                    VehiclesStackPanel.Columns = VehicleListingCard.ColumnCount(args.NewSize.Width, dealershipColumn);
+                    VehiclesStackPanel.Columns = VehicleListingCard.ColumnCount(args.NewSize.Width);
             };
             locationMenu.SelectFirst();
         }
@@ -55,7 +65,38 @@ namespace TDU2_Track_Records
             VehicleSearchBox.Clear();
             LoadVehicles(location.Name);
             SetSearchView(false);
+            UpdateDealershipNavigation();
             VehiclesScrollViewer.ScrollToTop();
+        }
+
+        private void UpdateDealershipNavigation()
+        {
+            bool enabled = locationMenu.CanMoveSelection;
+            PreviousDealershipButton.IsEnabled = enabled;
+            NextDealershipButton.IsEnabled = enabled;
+        }
+
+        private void PreviousDealership_Click(object sender, RoutedEventArgs e) => locationMenu.MoveSelection(-1);
+
+        private void NextDealership_Click(object sender, RoutedEventArgs e) => locationMenu.MoveSelection(1);
+
+        private void DealershipsRoot_Loaded(object sender, RoutedEventArgs e)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (DealershipsRoot.IsVisible && !DealershipsRoot.IsKeyboardFocusWithin)
+                    DealershipsRoot.Focus();
+            }));
+        }
+
+        private void DealershipsRoot_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if ((e.Key != Key.Left && e.Key != Key.Right) || Keyboard.Modifiers != ModifierKeys.None ||
+                Dealership.Visibility != Visibility.Visible || LocationMenus.IsKeyboardFocusWithin ||
+                e.OriginalSource is TextBoxBase || e.OriginalSource is ComboBox || e.OriginalSource is MenuItem)
+                return;
+
+            e.Handled = locationMenu.MoveSelection(e.Key == Key.Left ? -1 : 1);
         }
 
         internal void RefreshSaveOwnership()
@@ -72,48 +113,62 @@ namespace TDU2_Track_Records
         {
             VehiclesStackPanel.Children.Clear();
             string island = locationMenu.Selected.Island;
+            bool casino = island == "Casino";
 
             using (SQLiteConnection conn = new SQLiteConnection(connectionString))
             {
                 conn.Open();
-                string query = "SELECT * FROM dealerships WHERE Island = @Island AND Name = @Name";
+                string query = casino
+                    ? "SELECT * FROM dealerships WHERE " + DealershipStock.CasinoLocation + " ORDER BY id"
+                    : "SELECT * FROM dealerships WHERE Island = @Island AND Name = @Name";
                 using (SQLiteCommand cmd = new SQLiteCommand(query, conn))
                 {
-                    cmd.Parameters.AddWithValue("@Name", dealershipName);
-                    cmd.Parameters.AddWithValue("@Island", island);
+                    if (!casino)
+                    {
+                        cmd.Parameters.AddWithValue("@Name", dealershipName);
+                        cmd.Parameters.AddWithValue("@Island", island);
+                    }
                     using (SQLiteDataReader reader = cmd.ExecuteReader())
                     {
-                        if (reader.Read())
+                        if (!reader.Read())
+                            return;
+
+                        DealershipTitleText.Text = dealershipName.ToUpperInvariant();
+                        DealershipIslandLabel.Text = casino ? "ACCESS" : "ISLAND";
+                        DealershipIslandText.Text = casino ? "IBIZA / HAWAII" : island.ToUpperInvariant();
+                        DealershipSubtitleText.Text = casino ? "Accessible from both islands." :
+                            $"Selected showroom on {island}. Browse the vehicles currently assigned to this location.";
+
+                        try
                         {
-                            DealershipTitleText.Text = dealershipName.ToUpperInvariant();
-                            DealershipIslandText.Text = island.ToUpperInvariant();
-                            DealershipSubtitleText.Text = $"Selected showroom on {island}. Browse the vehicles currently assigned to this location.";
+                            string imageIsland = casino ? "Ibiza" : island;
+                            DealershipImage.Source = new BitmapImage(
+                                new Uri($"/Images/dealerships/{imageIsland}/{dealershipName}.png", UriKind.Relative));
+                        }
+                        catch (Exception)
+                        {
+                            DealershipImage.Source = new BitmapImage(new Uri("/Images/dealerships/default.png", UriKind.Relative));
+                        }
 
-                            try
-                            {
-                                BitmapImage imagePath = new BitmapImage(new Uri($"/Images/dealerships/{island}/{dealershipName}.png", UriKind.Relative));
-                                DealershipImage.Source = imagePath;
-                            }
-                            catch (Exception)
-                            {
-                                // Handle case where image is not found
-                                BitmapImage fallbackImage = new BitmapImage(new Uri("/Images/dealerships/default.png", UriKind.Relative)); // Fallback image
-                                DealershipImage.Source = fallbackImage;
-                            }
-
-                            int inStockCount = 0;
+                        int inStockCount = 0;
+                        var casinoVehicles = casino ? new HashSet<string>(StringComparer.Ordinal) : null;
+                        do
+                        {
                             foreach (string slot in stock.SlotColumns)
                             {
                                 string vehicleId = reader[slot].ToString();
                                 if (string.IsNullOrWhiteSpace(vehicleId))
+                                    continue;
+                                if (casino && !casinoVehicles.Add(vehicleId))
                                     continue;
                                 inStockCount++;
                                 VehicleDetails vehicle = VehicleCatalogue.Read(connectionString, vehicleId, useSaveOwnership: true);
                                 if (vehicle != null)
                                     AddVehicleToUI(vehicle);
                             }
-                            DealershipStockText.Text = $"{inStockCount} CARS";
-                        }
+                        } while (casino && reader.Read());
+
+                        DealershipStockText.Text = $"{inStockCount} CARS";
                     }
                 }
             }
@@ -240,6 +295,7 @@ namespace TDU2_Track_Records
             vehicleWindow.Show();
         }
 
+        // Event handler for the Delete button
         private void cardWindow_Closed(object sender, EventArgs e)
         {
             var cardWindow = sender as Window;

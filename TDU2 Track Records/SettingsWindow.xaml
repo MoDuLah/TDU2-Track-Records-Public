@@ -11,111 +11,214 @@
         ResizeMode="NoResize" ShowInTaskbar="False">
     <Window.Resources>
         <local:UnitConverter x:Key="UnitConverter"/>
+        <Style x:Key="SettingsHeaderStyle" TargetType="{x:Type ToggleButton}">
+            <Setter Property="MinHeight" Value="42"/>
+            <Setter Property="Foreground" Value="{DynamicResource HudTextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource HudSurfaceLowBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ToggleButton}">
+                        <Border x:Name="HeaderBorder" Background="{TemplateBinding Background}" Padding="14,0"
+                                BorderBrush="Transparent" BorderThickness="1">
+                            <Grid>
+                                <ContentPresenter Margin="0,0,26,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                                <Path x:Name="Chevron" Data="M 0,0 L 4,4 L 0,8"
+                                      Width="10" Height="10" Stretch="Uniform" StrokeThickness="1.5"
+                                      Stroke="{TemplateBinding Foreground}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Chevron" Property="Data" Value="M 0,0 L 4,4 L 8,0"/>
+                                <Setter TargetName="HeaderBorder" Property="Background" Value="{DynamicResource HudSurfaceBrushHigh}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="HeaderBorder" Property="Background" Value="{DynamicResource HudSurfaceBrushHigh}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="HeaderBorder" Property="BorderBrush" Value="{DynamicResource AppAccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SettingsSectionStyle" TargetType="{x:Type Expander}">
+            <Setter Property="Margin" Value="0,0,0,8"/>
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="Foreground" Value="{DynamicResource HudTextBrush}"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Expander}">
+                        <Border BorderBrush="{DynamicResource AppSectionBorderBrush}" BorderThickness="1">
+                            <StackPanel>
+                                <ToggleButton x:Name="HeaderSite" Content="{TemplateBinding Header}"
+                                              Style="{StaticResource SettingsHeaderStyle}"
+                                              IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                <Border x:Name="ExpandSite" Visibility="Collapsed" Padding="{TemplateBinding Padding}"
+                                        Background="{DynamicResource HudSurfaceLowBrush}"
+                                        BorderBrush="{DynamicResource AppSectionBorderBrush}" BorderThickness="0,1,0,0">
+                                    <ContentPresenter/>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SettingsLabelStyle" TargetType="{x:Type Label}">
+            <Setter Property="Foreground" Value="{DynamicResource HudTextBrush}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0,0,18,0"/>
+        </Style>
+        <Style x:Key="SettingsValueStyle" TargetType="{x:Type TextBlock}">
+            <Setter Property="Foreground" Value="{DynamicResource HudMutedTextBrush}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
     </Window.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <Grid Margin="10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="12"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-
-            <GroupBox Header="Save Profile" Style="{DynamicResource AppLabeledGroupBoxStyle}" VerticalAlignment="Top">
-                <StackPanel Margin="5">
-                    <TextBlock Text="The active profile syncs automatically." Margin="0,0,0,6" TextWrapping="Wrap"/>
-                    <DockPanel>
-                        <Button x:Name="SyncSelectedProfileButton" Content="Sync Selected Profile"
-                                Click="SyncSelectedProfile_Click" DockPanel.Dock="Right"
-                                Margin="8,0,0,0" Padding="8,2"
-                                ToolTip="Import cars, garage locations, slots, and mileage for the selected profile"/>
-                        <ComboBox x:Name="ProfileComboBox"
+        <StackPanel MaxWidth="920" Margin="20,12" Grid.IsSharedSizeScope="True">
+            <Expander Header="Save profile" IsExpanded="True" Style="{StaticResource SettingsSectionStyle}">
+                <WrapPanel Margin="9,2,9,3">
+                    <StackPanel Orientation="Horizontal" Margin="0,2,18,2">
+                        <Label Content="Active profile" Target="{Binding ElementName=ProfileComboBox}"
+                               Style="{StaticResource SettingsLabelStyle}" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="ProfileComboBox" Width="168" VerticalAlignment="Center"
                                   SelectionChanged="ProfileComboBox_SelectionChanged"
                                   ToolTip="Choose the active Track Records save profile"/>
-                    </DockPanel>
-                    <WrapPanel Margin="0,8,0,0">
-                        <Label Content="Check every (seconds)" Target="{Binding ElementName=SaveCheckIntervalComboBox}"
-                               Padding="0" VerticalAlignment="Center"/>
-                        <ComboBox x:Name="SaveCheckIntervalComboBox" Width="82" Margin="8,0,0,0"
+                        <Button x:Name="SyncSelectedProfileButton" Content="Sync selected profile"
+                                Click="SyncSelectedProfile_Click" Margin="8,0,0,0" VerticalAlignment="Center"
+                                ToolTip="Import cars, garage locations, slots, and mileage for the selected profile"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,2">
+                        <Label Content="Save check interval" Target="{Binding ElementName=SaveCheckIntervalComboBox}"
+                               Style="{StaticResource SettingsLabelStyle}" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="SaveCheckIntervalComboBox" Width="68" VerticalAlignment="Center"
                                   AutomationProperties.Name="Save check interval in seconds"/>
+                        <TextBlock Text="s" Margin="6,0,0,0" Style="{StaticResource SettingsValueStyle}"/>
+                    </StackPanel>
+                </WrapPanel>
+            </Expander>
+
+            <Expander Header="Display" Style="{StaticResource SettingsSectionStyle}">
+                <Grid Margin="9,2,9,3">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" MinWidth="150" SharedSizeGroup="SettingsLabel"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" MinHeight="38"/>
+                        <RowDefinition Height="38"/>
+                        <RowDefinition Height="38"/>
+                    </Grid.RowDefinitions>
+                    <Label Content="Measurement units" Target="{Binding ElementName=UnitSlider}"
+                           Style="{StaticResource SettingsLabelStyle}"/>
+                    <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Metric" VerticalAlignment="Center"/>
+                            <Slider x:Name="UnitSlider" Minimum="0" Maximum="1" TickFrequency="1"
+                                    IsSnapToTickEnabled="True" Width="110" Margin="8,0"
+                                    Value="{Binding Source={x:Static p:Settings.Default}, Path=system, Converter={StaticResource UnitConverter}, Mode=OneWay}"
+                                    ToolTip="Switch between Metric and Imperial immediately"/>
+                            <TextBlock Text="Imperial" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=speed}" Style="{StaticResource SettingsValueStyle}"/>
+                            <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=weight}" Margin="6,0,0,0" Style="{StaticResource SettingsValueStyle}"/>
+                            <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=distance}" Margin="6,0,0,0" Style="{StaticResource SettingsValueStyle}"/>
+                            <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=torque}" Margin="6,0,0,0" Style="{StaticResource SettingsValueStyle}"/>
+                        </StackPanel>
                     </WrapPanel>
-                </StackPanel>
-            </GroupBox>
-
-            <GroupBox Header="Units" Grid.Column="2" Style="{DynamicResource AppLabeledGroupBoxStyle}" VerticalAlignment="Top">
-                <StackPanel Margin="5">
-                    <DockPanel LastChildFill="False" HorizontalAlignment="Center">
-                        <TextBlock Text="Metric" VerticalAlignment="Center"/>
-                        <Slider x:Name="UnitSlider" Minimum="0" Maximum="1" TickFrequency="1"
-                                IsSnapToTickEnabled="True" Width="110" Margin="8,0"
-                                Value="{Binding Source={x:Static p:Settings.Default}, Path=system, Converter={StaticResource UnitConverter}, Mode=OneWay}"
-                                ToolTip="Switch between Metric and Imperial immediately"/>
-                        <TextBlock Text="Imperial" VerticalAlignment="Center"/>
-                    </DockPanel>
-                    <WrapPanel HorizontalAlignment="Center" Margin="0,6,0,0">
-                        <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=speed}" Margin="4,0"/>
-                        <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=weight}" Margin="4,0"/>
-                        <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=distance}" Margin="4,0"/>
-                        <TextBlock Text="{Binding Source={x:Static p:Settings.Default}, Path=torque}" Margin="4,0"/>
-                    </WrapPanel>
-                </StackPanel>
-            </GroupBox>
-
-            <GroupBox Header="Dealership Columns" Grid.Row="1" Style="{DynamicResource AppLabeledGroupBoxStyle}" VerticalAlignment="Top">
-                <TextBox Text="{Binding Source={x:Static p:Settings.Default}, Path=dealershipColumns, Mode=TwoWay}"
-                         HorizontalContentAlignment="Center" Margin="5"/>
-            </GroupBox>
-
-            <GroupBox Header="Opacity" Grid.Row="1" Grid.Column="2" Style="{DynamicResource AppLabeledGroupBoxStyle}" VerticalAlignment="Top">
-                <StackPanel Margin="5">
-                    <TextBlock Text="Main window"/>
-                    <DockPanel Margin="0,3,0,8">
+                    <Label Grid.Row="1" Content="Window opacity" Target="{Binding ElementName=OpacitySlider}"
+                           Style="{StaticResource SettingsLabelStyle}"/>
+                    <DockPanel Grid.Row="1" Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock DockPanel.Dock="Right" Text="{Binding ElementName=OpacitySlider, Path=Value, StringFormat={}{0:P0}}"
-                                   Width="45" Margin="8,0,0,0" TextAlignment="Right" VerticalAlignment="Center"/>
+                                   Width="48" Margin="8,0,0,0" TextAlignment="Right" Style="{StaticResource SettingsValueStyle}"/>
                         <Slider x:Name="OpacitySlider" Minimum="0.05" LargeChange="0.25" Maximum="1"
                                 TickFrequency="0.05" TickPlacement="Both" AutomationProperties.Name="Main window opacity"
                                 Value="{Binding Source={x:Static p:Settings.Default}, Path=MainWindowOpacity, Mode=TwoWay}"/>
                     </DockPanel>
-                    <TextBlock Text="Carbon background"/>
-                    <DockPanel Margin="0,3,0,0">
+                    <Label Grid.Row="2" Content="Background opacity" Target="{Binding ElementName=BGOpacitySlider}"
+                           Style="{StaticResource SettingsLabelStyle}"/>
+                    <DockPanel Grid.Row="2" Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock DockPanel.Dock="Right" Text="{Binding ElementName=BGOpacitySlider, Path=Value, StringFormat={}{0:P0}}"
-                                   Width="45" Margin="8,0,0,0" TextAlignment="Right" VerticalAlignment="Center"/>
+                                   Width="48" Margin="8,0,0,0" TextAlignment="Right" Style="{StaticResource SettingsValueStyle}"/>
                         <Slider x:Name="BGOpacitySlider" Minimum="0" LargeChange="0.25" Maximum="1"
                                 TickFrequency="0.05" TickPlacement="Both" AutomationProperties.Name="Carbon background opacity"
                                 Value="{Binding Source={x:Static p:Settings.Default}, Path=BGOpacity, Mode=TwoWay}"/>
                     </DockPanel>
-                </StackPanel>
-            </GroupBox>
-            <GroupBox Header="Application Updates" Grid.Row="2" Style="{DynamicResource AppLabeledGroupBoxStyle}" VerticalAlignment="Top">
-                <StackPanel Margin="5">
-                    <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" Margin="0,0,0,6"/>
-                    <WrapPanel>
-                        <Button x:Name="CheckUpdateButton" Content="Check for updates" Click="CheckUpdate_Click"/>
-                        <Button x:Name="DownloadUpdateButton" Content="Download update" Click="DownloadUpdate_Click" IsEnabled="False"/>
-                        <Button Content="GitHub releases" Click="OpenReleases_Click"/>
-                        <Button x:Name="OpenUpdateButton" Content="Open download folder" Click="OpenUpdateFolder_Click" Visibility="Collapsed"/>
-                    </WrapPanel>
-                </StackPanel>
-            </GroupBox>
-            <GroupBox Header="Database Maintenance" Grid.Row="2" Grid.Column="2"
-                      Style="{DynamicResource AppLabeledGroupBoxStyle}" VerticalAlignment="Top">
-                <StackPanel Margin="5">
-                    <WrapPanel x:Name="DatabaseActions">
-                        <Button Content="Check database" Click="CheckDatabase_Click"/>
-                        <Button Content="Back up database" Click="BackUpDatabase_Click"/>
-                        <Button Content="Optimise database" Click="OptimiseDatabase_Click"
-                                ToolTip="Create a backup and update SQLite query planner statistics"/>
-                        <Button Content="Open backups" Click="OpenDatabaseBackups_Click"/>
-                    </WrapPanel>
-                    <TextBlock x:Name="DatabaseStatus" TextWrapping="Wrap" Margin="0,6,0,0"
-                               Visibility="Collapsed"/>
-                </StackPanel>
-            </GroupBox>
-        </Grid>
+                </Grid>
+            </Expander>
+
+            <Expander Header="Houses" Style="{StaticResource SettingsSectionStyle}">
+                <Grid Margin="9,2,9,3" MinHeight="38">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" MinWidth="150" SharedSizeGroup="SettingsLabel"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Label Content="House rating order" Target="{Binding ElementName=HouseRatingOrderComboBox}"
+                           Style="{StaticResource SettingsLabelStyle}"/>
+                    <ComboBox x:Name="HouseRatingOrderComboBox" Grid.Column="1" VerticalAlignment="Center"
+                              AutomationProperties.Name="House rating order"/>
+                </Grid>
+            </Expander>
+
+            <Expander Header="Maintenance" Style="{StaticResource SettingsSectionStyle}">
+                <Grid Margin="9,2,9,3">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" MinWidth="150" SharedSizeGroup="SettingsLabel"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Label Content="App updates" Style="{StaticResource SettingsLabelStyle}"
+                           VerticalAlignment="Top" Margin="0,8,18,0"/>
+                    <StackPanel Grid.Column="1">
+                        <WrapPanel>
+                            <Button x:Name="CheckUpdateButton" Content="Check for updates" Click="CheckUpdate_Click" Margin="0,3,6,3"/>
+                            <Button x:Name="DownloadUpdateButton" Content="Download update" Click="DownloadUpdate_Click" IsEnabled="False" Margin="0,3,6,3"/>
+                            <Button Content="GitHub releases" Click="OpenReleases_Click" Margin="0,3,6,3"/>
+                            <Button x:Name="OpenUpdateButton" Content="Open download folder" Click="OpenUpdateFolder_Click" Visibility="Collapsed" Margin="0,3,6,3"/>
+                        </WrapPanel>
+                        <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" Margin="0,2,0,4">
+                            <TextBlock.Style>
+                                <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource SettingsValueStyle}">
+                                    <Style.Triggers>
+                                        <Trigger Property="Text" Value="">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </StackPanel>
+                    <Label Grid.Row="1" Content="Database" Style="{StaticResource SettingsLabelStyle}"
+                           VerticalAlignment="Top" Margin="0,8,18,0"/>
+                    <StackPanel Grid.Row="1" Grid.Column="1">
+                        <WrapPanel x:Name="DatabaseActions">
+                            <Button Content="Check database" Click="CheckDatabase_Click" Margin="0,3,6,3"/>
+                            <Button Content="Back up database" Click="BackUpDatabase_Click" Margin="0,3,6,3"/>
+                            <Button Content="Optimise database" Click="OptimiseDatabase_Click" Margin="0,3,6,3"
+                                    ToolTip="Create a backup and update SQLite query planner statistics"/>
+                            <Button Content="Open backups" Click="OpenDatabaseBackups_Click" Margin="0,3,6,3"/>
+                        </WrapPanel>
+                        <TextBlock x:Name="DatabaseStatus" TextWrapping="Wrap" Margin="0,2,0,4"
+                                   Visibility="Collapsed" Style="{StaticResource SettingsValueStyle}"/>
+                    </StackPanel>
+                </Grid>
+            </Expander>
+        </StackPanel>
     </ScrollViewer>
 </Window>

@@ -1,12 +1,247 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Data.SQLite;
 using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace TDU2_Track_Records
 {
+    internal sealed class SavedProfileResult
+    {
+        public string ProfileKey { get; set; }
+        public string ProfileName { get; set; }
+        public string EventCode { get; set; }
+        public string Kind { get; set; }
+        public double Value { get; set; }
+        public int? VehicleId { get; set; }
+        internal string VehicleVin { get; set; }
+        public string CarName { get; set; }
+        public string ResultKey { get; set; }
+        public string SourceKind { get; set; }
+        public long? AttemptDate { get; set; }
+        public string CarClass { get; set; }
+        public int? Conditions { get; set; }
+        internal int? Orientation { get; set; }
+        internal EventWeather Surface { get; set; }
+        internal int? FinishRoad { get; set; }
+        internal int? EffectiveConditions => Conditions ?? Surface?.Road;
+        public bool ReportedAtCentiseconds { get; set; }
+        internal IReadOnlyList<string> ArchivedCopies { get; set; }
+        internal SavedProfileResult LinkedRanking { get; set; }
+        public string ReviewLabel => Label + "  ·  " + ReviewSource;
+        internal string ReviewSource =>
+            ReportedAtCentiseconds ? "Screenshot result" : SourceKind == "ranking" ? "Saved ranking" :
+                ArchivedCopies != null ? "Archived result" : AttemptDate.HasValue
+                ? DateTimeOffset.FromUnixTimeSeconds(AttemptDate.Value).ToLocalTime().ToString("g")
+                : "Saved attempt";
+
+        public string FormattedValue
+        {
+            get
+            {
+                if (Kind == "place")
+                    return "Place " + Value.ToString("0", CultureInfo.CurrentCulture);
+                if (Kind == "points")
+                    return Math.Truncate(Value).ToString("0", CultureInfo.CurrentCulture) + " pts";
+                if (Kind == "speed")
+                    return EventCatalog.FormatSpeedTrapResult(Value * 3.6 *
+                        (MeasurementUnits.IsImperial ? MeasurementUnits.MilesPerKilometer : 1));
+                return ReportedAtCentiseconds ? EventCatalog.FormatRaceTime(Convert.ToDecimal(Value)) :
+                    EventCatalog.FormatSavedRaceTime(Convert.ToDecimal(Value));
+            }
+        }
+
+        public string Label => $"{ProfileName}  ·  {FormattedValue}  ·  {CarName ?? "Car unknown"}";
+    }
+
+    internal sealed class SavedCarOption
+    {
+        public int? VehicleId { get; }
+        public string Label { get; }
+
+        internal SavedCarOption(int? vehicleId, string label)
+        {
+            VehicleId = vehicleId;
+            Label = label;
+        }
+    }
+
     internal static class EventCatalog
     {
+        internal static void EnsureSchema(string connectionString)
+        {
+            using (var connection = new SQLiteConnection(connectionString))
+            {
+                connection.Open();
+                using (var options = new SQLiteCommand("PRAGMA foreign_keys=OFF;", connection))
+                    options.ExecuteNonQuery();
+                using (var transaction = connection.BeginTransaction())
+                {
+                    bool hasTracks = TableExists(connection, transaction, "tracks");
+                    bool hasEvents = TableExists(connection, transaction, "events");
+                    if (hasTracks == hasEvents)
+                        throw new InvalidOperationException("Expected exactly one event catalogue table.");
+                    if (hasTracks)
+                        ExecuteSchema(connection, transaction, "ALTER TABLE tracks RENAME TO events;");
+                    SaveGameGarageImport.EnsureColumn(connection, "events", "GameEventCode", "TEXT COLLATE NOCASE", transaction);
+
+                    ExecuteSchema(connection, transaction, @"
+                        INSERT INTO events (Name,Island,RaceType,Orientation,RestrictedClass,RestrictedCar,Laps,Runs,GameEventCode)
+                        SELECT 'Circuit de Ibiza','Ibiza','Race RMP',0,'A6','402',4,0,'RMI2RA22'
+                        WHERE NOT EXISTS (SELECT 1 FROM events WHERE GameEventCode='RMI2RA22' COLLATE NOCASE);");
+                    SeedMultiplayerEventCodes(connection, transaction);
+                    AddRecordEventName(connection, transaction);
+                    ExecuteSchema(connection, transaction, @"
+                        CREATE TRIGGER IF NOT EXISTS records_event_name_on_insert AFTER INSERT ON records
+                        BEGIN
+                            UPDATE records SET eventName=(SELECT Name FROM events WHERE id=NEW.trackId)
+                            WHERE id=NEW.id;
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS records_event_name_on_move AFTER UPDATE OF trackId ON records
+                        BEGIN
+                            UPDATE records SET eventName=(SELECT Name FROM events WHERE id=NEW.trackId)
+                            WHERE id=NEW.id;
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS records_event_name_on_rename AFTER UPDATE OF Name ON events
+                        WHEN OLD.Name IS NOT NEW.Name
+                        BEGIN
+                            UPDATE records SET eventName=NEW.Name WHERE trackId=NEW.id;
+                        END;");
+                    transaction.Commit();
+                }
+            }
+        }
+
+        private static void SeedMultiplayerEventCodes(SQLiteConnection connection, SQLiteTransaction transaction)
+        {
+            using (var command = new SQLiteCommand(@"
+                CREATE TABLE IF NOT EXISTS event_catalog_migrations (name TEXT PRIMARY KEY);
+                INSERT OR IGNORE INTO event_catalog_migrations (name) VALUES ('multiplayer-event-codes');",
+                connection, transaction))
+            {
+                if (command.ExecuteNonQuery() == 0)
+                    return;
+            }
+
+            const string sql = @"
+                WITH candidates AS (
+                    SELECT id FROM events
+                    WHERE Name=@Name COLLATE NOCASE AND Island=@Island AND RaceType=@Type
+                      AND (@Laps='' OR CAST(Laps AS TEXT)=@Laps)
+                )
+                UPDATE events
+                SET GameEventCode=@Code,
+                    RestrictedClass=COALESCE(NULLIF(TRIM(RestrictedClass),''),NULLIF(@Class,'')),
+                    RestrictedCar=COALESCE(NULLIF(TRIM(RestrictedCar),''),NULLIF(@Car,''))
+                WHERE id=(SELECT MIN(id) FROM candidates HAVING COUNT(*)=1)
+                  AND NULLIF(TRIM(GameEventCode),'') IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM events WHERE GameEventCode=@Code COLLATE NOCASE);";
+            string[] parameters = { "@Code", "@Name", "@Island", "@Type", "@Laps", "@Class", "@Car" };
+            using (var source = new StreamReader(typeof(EventCatalog).Assembly
+                .GetManifestResourceStream("TDU2_Track_Records.RankedEventCodes.tsv")))
+            using (var command = new SQLiteCommand(sql, connection, transaction))
+            {
+                foreach (string parameter in parameters)
+                    command.Parameters.AddWithValue(parameter, "");
+                string row;
+                while ((row = source.ReadLine()) != null)
+                {
+                    string[] fields = row.Split('\t');
+                    for (int index = 0; index < parameters.Length; index++)
+                        command.Parameters[index].Value = fields[index];
+                    command.ExecuteNonQuery();
+                }
+            }
+        }
+
+        private static void AddRecordEventName(SQLiteConnection connection, SQLiteTransaction transaction)
+        {
+            var columns = new List<string>();
+            using (var command = new SQLiteCommand("PRAGMA table_xinfo(records);", connection, transaction))
+            using (var reader = command.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    if (Convert.ToInt32(reader["hidden"], CultureInfo.InvariantCulture) == 0)
+                        columns.Add(reader["name"].ToString());
+                }
+            }
+            if (columns.Contains("eventName", StringComparer.OrdinalIgnoreCase))
+                return;
+
+            string definition;
+            using (var command = new SQLiteCommand(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='records';", connection, transaction))
+                definition = command.ExecuteScalar() as string;
+            // Keep the existing column definitions, including any legacy or VIN fields.
+            int firstColumn = definition?.IndexOf('(') ?? -1;
+            if (firstColumn < 0)
+                throw new InvalidOperationException("The records table has no readable definition.");
+            string body = definition.Substring(firstColumn);
+            Match trackId = Regex.Match(body, @"(?:\(|,)\s*(?:""trackId""|\[trackId\]|trackId)\s+INTEGER\s+NOT\s+NULL(?=\s*,)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!trackId.Success)
+                throw new InvalidOperationException("The records table has an unsupported trackId definition.");
+            body = body.Insert(trackId.Index + trackId.Length, ", eventName TEXT");
+
+            var objects = new List<string>();
+            using (var command = new SQLiteCommand(@"
+                SELECT sql FROM sqlite_master WHERE tbl_name='records' AND type IN ('index','trigger')
+                  AND sql IS NOT NULL ORDER BY type, name;", connection, transaction))
+            using (var reader = command.ExecuteReader())
+                while (reader.Read()) objects.Add(reader.GetString(0));
+
+            object oldSequence;
+            using (var command = new SQLiteCommand("SELECT seq FROM sqlite_sequence WHERE name='records';", connection, transaction))
+                oldSequence = command.ExecuteScalar();
+
+            string fields = string.Join(", ", columns.Select(QuoteIdentifier));
+            string source = string.Join(", ", columns.Select(column => "r." + QuoteIdentifier(column)));
+            ExecuteSchema(connection, transaction, "CREATE TABLE records_event_name_migration " + body + ";");
+            ExecuteSchema(connection, transaction, $@"
+                INSERT INTO records_event_name_migration ({fields}, eventName)
+                SELECT {source}, e.Name FROM records r LEFT JOIN events e ON e.id=r.trackId;
+                PRAGMA legacy_alter_table=ON;
+                DROP TABLE records;
+                ALTER TABLE records_event_name_migration RENAME TO records;
+                PRAGMA legacy_alter_table=OFF;");
+            foreach (string sql in objects)
+                ExecuteSchema(connection, transaction, sql);
+
+            if (oldSequence != null && oldSequence != DBNull.Value)
+            {
+                using (var command = new SQLiteCommand(@"
+                    UPDATE sqlite_sequence SET seq=MAX(seq,@Old) WHERE name='records';
+                    INSERT INTO sqlite_sequence(name,seq)
+                    SELECT 'records',@Old WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='records');",
+                    connection, transaction))
+                {
+                    command.Parameters.AddWithValue("@Old", oldSequence);
+                    command.ExecuteNonQuery();
+                }
+            }
+        }
+
+        private static bool TableExists(SQLiteConnection connection, SQLiteTransaction transaction, string name)
+        {
+            using (var command = new SQLiteCommand(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=@Name COLLATE NOCASE;", connection, transaction))
+            {
+                command.Parameters.AddWithValue("@Name", name);
+                return command.ExecuteScalar() != null;
+            }
+        }
+
+        private static string QuoteIdentifier(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
+
+        private static void ExecuteSchema(SQLiteConnection connection, SQLiteTransaction transaction, string sql)
+        {
+            using (var command = new SQLiteCommand(sql, connection, transaction))
+                command.ExecuteNonQuery();
+        }
+
         internal static bool IsCrcChallenge(string raceType) =>
             raceType.EndsWith(" PC", StringComparison.Ordinal);
 
@@ -21,6 +256,13 @@ namespace TDU2_Track_Records
         {
             long hundredths = (long)Math.Round(seconds * 100, MidpointRounding.AwayFromZero);
             return FormattableString.Invariant($"{hundredths / 6000:D2}:{hundredths / 100 % 60:D2}.{hundredths % 100:D2}");
+        }
+
+        internal static string FormatSavedRaceTime(decimal seconds)
+        {
+            long milliseconds = (long)Math.Round(seconds * 1000, MidpointRounding.AwayFromZero);
+            return FormattableString.Invariant(
+                $"{milliseconds / 60000:D2}:{milliseconds / 1000 % 60:D2}.{milliseconds % 1000:D3}");
         }
 
         internal static bool IsSpeedTrap(string raceType) =>
@@ -65,7 +307,7 @@ namespace TDU2_Track_Records
             AND " + SameRestrictions;
 
         private const string RankedRouteMatch = @"
-            FROM tracks candidate
+            FROM events candidate
             WHERE candidate.RaceType = 'Race RMP'
               AND candidate.Name = source.Name COLLATE NOCASE
               AND COALESCE(NULLIF(TRIM(candidate.Island), ''), 'Hawaii') =
@@ -79,10 +321,10 @@ namespace TDU2_Track_Records
                 SELECT t.*, t.id AS EventId, t.RaceType AS RaceMode,
                        CASE WHEN t.RaceType <> 'Race MP' THEN t.RestrictedClass END AS ModeClass,
                        CASE WHEN t.RaceType <> 'Race MP' THEN t.RestrictedCar END AS ModeCar
-                FROM tracks t
+                FROM events t
                 UNION ALL
                 SELECT source.*, -source.id, 'Race RMP', source.RestrictedClass, source.RestrictedCar
-                FROM tracks source
+                FROM events source
                 WHERE source.RaceType = 'Race MP'
                   AND NOT EXISTS (SELECT 1 " + RankedRouteMatch + @")
             ),
@@ -115,17 +357,17 @@ namespace TDU2_Track_Records
         internal static int GetOrCreateRankedTrack(SQLiteConnection connection, SQLiteTransaction transaction, int sourceId)
         {
             const string sql = @"
-                INSERT INTO tracks (Island, Name, Length, RaceType, Orientation, RestrictedClass,
+                INSERT INTO events (Island, Name, Length, RaceType, Orientation, RestrictedClass,
                                     RestrictedCar, Laps, MinSpeed, Checkpoints, Runs)
                 SELECT source.Island, source.Name, source.Length, 'Race RMP', source.Orientation,
                        source.RestrictedClass, source.RestrictedCar, source.Laps, source.MinSpeed, source.Checkpoints, 0
-                FROM tracks source
+                FROM events source
                 WHERE source.id = @Id AND source.RaceType = 'Race MP'
                   AND NOT EXISTS (SELECT 1 " + RankedRouteMatch + @");
 
                 SELECT (SELECT candidate.id " + RankedRouteMatch + " AND " + SameRestrictions + @"
                         ORDER BY candidate.id LIMIT 1)
-                FROM tracks source
+                FROM events source
                 WHERE source.id = @Id AND source.RaceType = 'Race MP';";
 
             using (var command = new SQLiteCommand(sql, connection, transaction))
@@ -146,7 +388,7 @@ namespace TDU2_Track_Records
                 using (var transaction = connection.BeginTransaction())
                 using (var command = new SQLiteCommand(@"
                     SELECT (SELECT COUNT(*) FROM records WHERE trackId = @TrackId)
-                    FROM tracks WHERE id = @TrackId;", connection, transaction))
+                    FROM events WHERE id = @TrackId;", connection, transaction))
                 {
                     command.Parameters.AddWithValue("@TrackId", trackId);
                     object count = command.ExecuteScalar();
@@ -155,7 +397,7 @@ namespace TDU2_Track_Records
 
                     command.CommandText = "DELETE FROM records WHERE trackId = @TrackId;";
                     command.ExecuteNonQuery();
-                    command.CommandText = "DELETE FROM tracks WHERE id = @TrackId;";
+                    command.CommandText = "DELETE FROM events WHERE id = @TrackId;";
                     if (command.ExecuteNonQuery() != 1)
                         return false;
                     transaction.Commit();
@@ -207,8 +449,8 @@ namespace TDU2_Track_Records
             {
                 const string findDuplicate = @"
                     SELECT candidate.id
-                    FROM tracks source
-                    LEFT JOIN tracks candidate ON candidate.Island = 'Ibiza'
+                    FROM events source
+                    LEFT JOIN events candidate ON candidate.Island = 'Ibiza'
                         AND candidate.Name COLLATE NOCASE IN (@Name, @AlternateName)
                         AND candidate.RaceType = source.RaceType AND " + SameCourse + @"
                     WHERE source.id = @Id AND source.Island = 'Hawaii'
@@ -235,13 +477,13 @@ namespace TDU2_Track_Records
                 {
                     int ibizaId = Convert.ToInt32(duplicate, CultureInfo.InvariantCulture);
                     const string merge = @"
-                        UPDATE tracks
+                        UPDATE events
                         SET Island = 'Ibiza',
                             Runs = COALESCE(Runs, 0) +
-                                (SELECT COALESCE(Runs, 0) FROM tracks WHERE id = @Discarded)
+                                (SELECT COALESCE(Runs, 0) FROM events WHERE id = @Discarded)
                         WHERE id = @Retained;
                         UPDATE records SET trackId = @Retained WHERE trackId = @Discarded;
-                        DELETE FROM tracks WHERE id = @Discarded;";
+                        DELETE FROM events WHERE id = @Discarded;";
                     using (var history = new SQLiteCommand(
                         "SELECT EXISTS (SELECT 1 FROM records WHERE trackId = @Id)", connection, transaction))
                     {
@@ -259,7 +501,7 @@ namespace TDU2_Track_Records
                 else
                 {
                     using (var command = new SQLiteCommand(
-                        "UPDATE tracks SET Island = 'Ibiza' WHERE id = @Id", connection, transaction))
+                        "UPDATE events SET Island = 'Ibiza' WHERE id = @Id", connection, transaction))
                     {
                         command.Parameters.AddWithValue("@Id", id);
                         command.ExecuteNonQuery();
@@ -275,29 +517,259 @@ namespace TDU2_Track_Records
             CAST(SUBSTR(r.Total_Time, INSTR(r.Total_Time, ':') + 1) AS REAL),
             r.id";
 
-        internal static (string Overall, List<string> ByClass) ReadEventBests(
-            string connectionString, int trackId, string raceType)
+        internal const string RecordProfile = "COALESCE(NULLIF(r.recordProfileKey, ''), NULLIF(r.vehicleProfileKey, ''), g.profile_key)";
+        internal const string RecordProfileName = "COALESCE(NULLIF(p.profile_name, ''), " + RecordProfile + ")";
+        internal const string RecordProfileJoins = @"
+            LEFT JOIN garage_vehicles g ON g.id = r.garageVehicleId
+            LEFT JOIN save_profiles p ON p.profile_key = " + RecordProfile;
+        internal const string ComparisonProfileFilter = "COALESCE(p.exclude_from_comparisons, 0) = 0";
+        internal const string ProfileBestsSchema = @"
+            CREATE TABLE IF NOT EXISTS saved_event_timed_bests (
+                profile_key TEXT NOT NULL, event_code TEXT NOT NULL COLLATE NOCASE,
+                ranking_seconds REAL NOT NULL, PRIMARY KEY (profile_key,event_code));
+            CREATE TABLE IF NOT EXISTS saved_event_vehicle_evidence (
+                profile_key TEXT NOT NULL, event_code TEXT NOT NULL COLLATE NOCASE,
+                ranking_seconds REAL NOT NULL, vehicle_id INTEGER NOT NULL, shown_time TEXT NOT NULL,
+                source TEXT NOT NULL, PRIMARY KEY (profile_key,event_code,ranking_seconds));
+            CREATE TABLE IF NOT EXISTS saved_event_metric_bests (
+                profile_key TEXT NOT NULL, event_code TEXT NOT NULL COLLATE NOCASE,
+                result_kind TEXT NOT NULL CHECK (result_kind IN ('points','speed')),
+                result_value REAL NOT NULL, vehicle_id INTEGER,
+                PRIMARY KEY (profile_key,event_code));" + SavedEventHistory.Schema;
+
+        internal static List<string> ReadSavedProfileBests(string connectionString, int eventId) =>
+            ReadSavedProfileResults(connectionString, eventId).Select(result => result.Label).ToList();
+
+        internal static List<SavedProfileResult> ReadSavedProfileResults(string connectionString, int eventId)
         {
-            bool scored = IsScoreBasedRaceType(raceType);
-            bool speedTrap = IsSpeedTrap(raceType);
-            string result = scored ? "r.score" : "TRIM(r.Total_Time)";
-            string filter = scored ? "r.score IS NOT NULL" : TimedRecordFilter;
-            string order = scored ? "r.score DESC, r.id" : TimedBestOrder;
-            if (speedTrap)
+            const string sql = @"
+                WITH bests AS (
+                    SELECT b.profile_key, b.event_code COLLATE NOCASE AS event_code,
+                        'time' AS kind, b.ranking_seconds AS value, verified.vehicle_id
+                    FROM saved_event_timed_bests b
+                    LEFT JOIN saved_event_vehicle_evidence verified ON verified.profile_key=b.profile_key
+                        AND verified.event_code=b.event_code AND verified.ranking_seconds=b.ranking_seconds
+                    UNION ALL
+                    SELECT profile_key, event_code, result_kind, result_value, vehicle_id
+                    FROM saved_event_metric_bests
+                )
+                SELECT b.profile_key, COALESCE(NULLIF(p.profile_name, ''), b.profile_key),
+                    b.event_code, b.kind, b.value, car.id, car._vehicle_name
+                FROM bests b
+                JOIN events e ON e.GameEventCode=b.event_code COLLATE NOCASE
+                JOIN save_profiles p ON p.profile_key=b.profile_key
+                LEFT JOIN saved_event_results h ON h.profile_key=b.profile_key COLLATE NOCASE
+                    AND h.event_code=b.event_code COLLATE NOCASE AND h.result_kind=b.kind
+                    AND h.result_value=b.value AND h.source_kind='ranking'
+                LEFT JOIN vehicles car ON car.id=CASE WHEN h.result_key IS NULL THEN b.vehicle_id ELSE h.vehicle_id END
+                WHERE e.id=@Event AND " + ComparisonProfileFilter + @"
+                ORDER BY CASE WHEN b.kind='time' THEN b.value ELSE -b.value END,
+                    p.profile_name COLLATE NOCASE, b.profile_key;";
+            var bests = new List<SavedProfileResult>();
+            using (var connection = new SQLiteConnection(connectionString))
+            using (var command = new SQLiteCommand(sql, connection))
             {
-                result = $"COALESCE(r.score, r.{AverageSpeedColumn})";
-                filter = result + " IS NOT NULL";
-                order = "r.score IS NOT NULL, r.Average_Speed_Metric DESC, r.score DESC, r.id";
+                connection.Open();
+                command.Parameters.AddWithValue("@Event", eventId);
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        bests.Add(new SavedProfileResult
+                        {
+                            ProfileKey = reader.GetString(0), ProfileName = reader.GetString(1),
+                            EventCode = reader.GetString(2), Kind = reader.GetString(3), Value = reader.GetDouble(4),
+                            VehicleId = reader.IsDBNull(5) ? (int?)null : reader.GetInt32(5),
+                            CarName = reader.IsDBNull(6) ? null : reader.GetString(6)
+                        });
+                    }
+                }
+            }
+            return bests;
+        }
+
+        private const string SavedCarAllowed = @"(e.RaceType='Race MP' OR (
+            (COALESCE(TRIM(e.RestrictedCar),'')='' OR CAST(e.RestrictedCar AS INTEGER)=v.id)
+            AND (UPPER(COALESCE(TRIM(e.RestrictedClass),'')) IN ('','ALL',UPPER(TRIM(v._vehiclecategory_name)))
+                OR (LENGTH(TRIM(e.RestrictedClass))=1
+                    AND UPPER(TRIM(e.RestrictedClass))=UPPER(SUBSTR(TRIM(v._vehiclecategory_name),1,1))))))";
+
+        internal static List<SavedCarOption> ReadSavedCarOptions(string connectionString, int eventId)
+        {
+            const string sql = @"
+                SELECT v.id, v._vehicle_name, v._vehiclecategory_name
+                FROM events e CROSS JOIN vehicles v
+                WHERE e.id=@Event AND NULLIF(TRIM(v._vehicle_name),'') IS NOT NULL AND " + SavedCarAllowed + @"
+                ORDER BY v._vehicle_name COLLATE NOCASE, v._vehiclecategory_name, v.id;";
+            var cars = new List<SavedCarOption> { new SavedCarOption(null, "Car unknown") };
+            using (var connection = new SQLiteConnection(connectionString))
+            using (var command = new SQLiteCommand(sql, connection))
+            {
+                connection.Open();
+                command.Parameters.AddWithValue("@Event", eventId);
+                using (var reader = command.ExecuteReader())
+                    while (reader.Read())
+                        cars.Add(new SavedCarOption(reader.GetInt32(0), $"{reader[1]}  ·  {reader[2]}"));
+            }
+            return cars;
+        }
+
+        internal static string ResultKind(string raceType) =>
+            IsSpeedTrap(raceType) ? "speed" : IsScoreBasedRaceType(raceType) ? "points" : "time";
+
+        internal static string ReadVehicleBest(SQLiteConnection connection, int eventId, string raceType,
+            int modelId, string carName, long? garageId, int? orientation)
+        {
+            string profile = null, vin = null;
+            bool uniqueCar = !garageId.HasValue;
+            if (garageId.HasValue)
+            {
+                const string garageSql = @"
+                    SELECT car.profile_key, car.vin, NOT EXISTS (
+                        SELECT 1 FROM garage_vehicles other WHERE other.profile_key=car.profile_key
+                            AND other.vehicle_id=car.vehicle_id AND other.is_present=1 AND other.id<>car.id)
+                    FROM garage_vehicles car WHERE car.id=@Garage AND car.is_present=1;";
+                using (var command = new SQLiteCommand(garageSql, connection))
+                {
+                    command.Parameters.AddWithValue("@Garage", garageId.Value);
+                    using (var reader = command.ExecuteReader())
+                    {
+                        if (reader.Read())
+                        {
+                            profile = reader.GetString(0);
+                            vin = reader[1] as string;
+                            uniqueCar = reader.GetInt32(2) != 0;
+                        }
+                    }
+                }
             }
 
+            string kind = ResultKind(raceType);
+            var saved = profile == null ? null : SavedEventHistory.Read(connection, eventId)
+                .Where(result => result.Kind == kind && result.VehicleId == modelId &&
+                    string.Equals(result.ProfileKey, profile, StringComparison.OrdinalIgnoreCase) &&
+                    (!orientation.HasValue || result.Orientation == orientation) &&
+                    (string.IsNullOrEmpty(result.VehicleVin) ? uniqueCar : result.VehicleVin == vin))
+                .OrderBy(result => kind == "time" ? result.Value : -result.Value)
+                .FirstOrDefault();
+
+            var rules = ResultRules(raceType);
             string sql = $@"
-                SELECT UPPER(TRIM(r.carClass)), r.carName, {result}, r.score
+                SELECT {rules.Value}, r.score FROM records r {RecordProfileJoins}
+                WHERE r.trackId=@Event AND (@Orientation IS NULL OR r.orientation=@Orientation)
+                  AND {rules.Filter} AND {ComparisonProfileFilter}
+                  AND ((r.vehicleVin IS NOT NULL AND r.vehicleVin=@Vin AND r.vehicleProfileKey=@Profile COLLATE NOCASE)
+                    OR (r.vehicleVin IS NULL AND (r.garageVehicleId=@Garage
+                      OR (r.garageVehicleId IS NULL AND @UniqueCar AND r.carName=@Car COLLATE NOCASE
+                        AND ({RecordProfile} IS NULL OR {RecordProfile}=@Profile COLLATE NOCASE)))))
+                ORDER BY {rules.Order} LIMIT 1;";
+            using (var command = new SQLiteCommand(sql, connection))
+            {
+                command.Parameters.AddWithValue("@Event", eventId);
+                command.Parameters.AddWithValue("@Orientation", (object)orientation ?? DBNull.Value);
+                command.Parameters.AddWithValue("@Garage", (object)garageId ?? DBNull.Value);
+                command.Parameters.AddWithValue("@UniqueCar", uniqueCar);
+                command.Parameters.AddWithValue("@Car", carName);
+                command.Parameters.AddWithValue("@Profile", (object)profile ?? DBNull.Value);
+                command.Parameters.AddWithValue("@Vin", (object)vin ?? DBNull.Value);
+                using (var reader = command.ExecuteReader())
+                {
+                    if (!reader.Read())
+                        return saved?.FormattedValue;
+                    bool legacySpeed = kind == "speed" && !reader.IsDBNull(1);
+                    if (kind == "time")
+                    {
+                        string time = reader[0].ToString().Trim();
+                        return saved != null && saved.Value < SavedEventHistory.TimedOrder(time) ? saved.FormattedValue : time;
+                    }
+                    double recordedValue = Convert.ToDouble(reader[0], CultureInfo.InvariantCulture);
+                    double savedScale = kind == "speed" ? 3.6 * (MeasurementUnits.IsImperial ? MeasurementUnits.MilesPerKilometer : 1) : 1;
+                    if (saved != null && (legacySpeed || saved.Value * savedScale > recordedValue))
+                        return saved.FormattedValue;
+                    return kind == "speed" ? FormatSpeedTrapResult(recordedValue, legacySpeed)
+                        : new SavedProfileResult { Kind = kind, Value = recordedValue }.FormattedValue;
+                }
+            }
+        }
+
+        internal static (int Completed, int Eligible) ReadCarProgress(SQLiteConnection connection, int eventId,
+            string raceType, int? orientation, string effectiveClass, string restrictedVehicleName)
+        {
+            string kind = ResultKind(raceType);
+            var savedCars = new HashSet<int>(SavedEventHistory.Read(connection, eventId)
+                .Where(result => result.Kind == kind && result.VehicleId.HasValue &&
+                    (!orientation.HasValue || result.Orientation == orientation))
+                .Select(result => result.VehicleId.Value));
+            string resultFilter = ResultRules(raceType).Filter;
+            string sql = $@"
+                SELECT v.id, EXISTS (
+                    SELECT 1 FROM records r {RecordProfileJoins}
+                    WHERE r.trackId=@Event AND r.carName=v._vehicle_name COLLATE NOCASE
+                        AND (@Orientation IS NULL OR r.orientation=@Orientation)
+                        AND {resultFilter} AND {ComparisonProfileFilter}
+                        AND COALESCE({RecordProfile},'') COLLATE NOCASE <> 'DevTesting'
+                )
+                FROM vehicles v JOIN displayed_vehicle_ownership ownership ON ownership.id=v.id
+                WHERE v._is_active='true' AND ownership.is_owned='true'
+                    AND (@VehicleName='' OR v._vehicle_name=@VehicleName)
+                    AND (@Class='' OR UPPER(v._vehiclecategory_name)=UPPER(@Class)
+                        OR (LENGTH(@Class)=1 AND UPPER(v._vehiclecategory_name) LIKE UPPER(@Class) || '%'));";
+            int eligible = 0, completed = 0;
+            using (var command = new SQLiteCommand(sql, connection))
+            {
+                command.Parameters.AddWithValue("@Event", eventId);
+                command.Parameters.AddWithValue("@Orientation", (object)orientation ?? DBNull.Value);
+                command.Parameters.AddWithValue("@Class", effectiveClass ?? "");
+                command.Parameters.AddWithValue("@VehicleName", restrictedVehicleName ?? "");
+                using (var reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        eligible++;
+                        if (reader.GetInt32(1) != 0 || savedCars.Contains(reader.GetInt32(0)))
+                            completed++;
+                    }
+                }
+            }
+            return (completed, eligible);
+        }
+
+        internal static (string Value, string Filter, string Order) ResultRules(string raceType)
+        {
+            if (IsSpeedTrap(raceType))
+            {
+                string speed = $"COALESCE(r.score, r.{AverageSpeedColumn})";
+                return (speed, speed + " IS NOT NULL", "r.score IS NOT NULL, r.Average_Speed_Metric DESC, r.score DESC, r.id");
+            }
+            if (IsScoreBasedRaceType(raceType))
+                return ("r.score", "r.score IS NOT NULL", "r.score DESC, r.id");
+            return ("TRIM(r.Total_Time)", TimedRecordFilter, TimedBestOrder);
+        }
+
+        internal static string FormatResult(string raceType, object value, bool hasLegacySpeed)
+        {
+            if (IsSpeedTrap(raceType))
+                return FormatSpeedTrapResult(Convert.ToDouble(value, CultureInfo.InvariantCulture), legacy: hasLegacySpeed);
+            if (IsScoreBasedRaceType(raceType))
+                return Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString("0.##", CultureInfo.CurrentCulture) + " pts";
+            return value.ToString();
+        }
+
+        internal static (string Overall, List<string> ByClass, List<string> ByProfile) ReadEventBests(
+            string connectionString, int trackId, string raceType)
+        {
+            var rules = ResultRules(raceType);
+            string sql = $@"
+                SELECT UPPER(TRIM(r.carClass)), r.carName, {rules.Value}, r.score, {RecordProfile}, {RecordProfileName}
                 FROM records r
-                WHERE r.trackId = @TrackId AND {filter}
-                ORDER BY {order};";
+                {RecordProfileJoins}
+                WHERE r.trackId = @TrackId AND {rules.Filter} AND {ComparisonProfileFilter}
+                ORDER BY {rules.Order};";
 
             string overall = null;
             var byClass = new SortedDictionary<string, string>();
+            var profiles = new HashSet<string>(StringComparer.Ordinal);
+            var byProfile = new List<string>();
             using (var connection = new SQLiteConnection(connectionString))
             using (var command = new SQLiteCommand(sql, connection))
             {
@@ -308,20 +780,19 @@ namespace TDU2_Track_Records
                     while (reader.Read())
                     {
                         string carClass = reader[0].ToString();
-                        string value = reader[2].ToString();
-                        if (speedTrap)
-                            value = FormatSpeedTrapResult(Convert.ToDouble(reader[2]), legacy: !reader.IsDBNull(3));
-                        else if (scored)
-                            value = Convert.ToDouble(reader[2]).ToString("0.##", CultureInfo.CurrentCulture) + " pts";
-                        string entry = $"{reader[1]}  ·  {value}";
+                        string value = FormatResult(raceType, reader[2], !reader.IsDBNull(3));
+                        string profile = reader.IsDBNull(5) ? "Profile unknown" : reader[5].ToString();
+                        string entry = $"{reader[1]}  ·  {value}  ·  {profile}";
                         if (overall == null)
                             overall = entry;
                         if (carClass.Length != 0 && !byClass.ContainsKey(carClass))
                             byClass.Add(carClass, $"{carClass}  ·  {entry}");
+                        if (!reader.IsDBNull(4) && profiles.Add(reader[4].ToString()))
+                            byProfile.Add($"{profile}  ·  {value}  ·  {reader[1]}");
                     }
                 }
             }
-            return (overall, new List<string>(byClass.Values));
+            return (overall, new List<string>(byClass.Values), byProfile);
         }
 
         private static void RebuildTimedBests(SQLiteConnection connection, SQLiteTransaction transaction)
@@ -329,7 +800,7 @@ namespace TDU2_Track_Records
             const string sql = @"
                 SELECT r.trackId, UPPER(TRIM(r.carClass)), r.carName || ' - ' || TRIM(r.Total_Time)
                 FROM records r
-                JOIN tracks t ON t.id = r.trackId
+                JOIN events t ON t.id = r.trackId
                 WHERE " + TimedRecordFilter + @"
                 ORDER BY r.trackId, " + TimedBestOrder;
             var bests = new Dictionary<(int TrackId, string Column), string>();
@@ -354,14 +825,16 @@ namespace TDU2_Track_Records
                 WriteTimedBest(connection, transaction, best.Key.TrackId, best.Key.Column, best.Value);
         }
 
-        internal static (string Car, string Speed, int Weather)? ReadSpeedTrapBest(
+        internal static (string Car, string Speed, int Weather, string Profile)? ReadSpeedTrapBest(
             SQLiteConnection connection, int trackId, string carClass)
         {
             string result = $"COALESCE(r.score, r.{AverageSpeedColumn})";
             string sql = $@"
-                SELECT r.carName, {result}, COALESCE(r.conditions, 0), r.score
+                SELECT r.carName, {result}, COALESCE(r.conditions, 0), r.score, {RecordProfileName}
                 FROM records r
+                {RecordProfileJoins}
                 WHERE r.trackId = @TrackId AND (@Class = '' OR TRIM(r.carClass) = @Class COLLATE NOCASE)
+                  AND {ComparisonProfileFilter}
                   AND {result} IS NOT NULL
                 ORDER BY r.score IS NOT NULL, r.Average_Speed_Metric DESC, r.score DESC, r.id
                 LIMIT 1;";
@@ -374,18 +847,20 @@ namespace TDU2_Track_Records
                     if (!reader.Read())
                         return null;
                     return (reader[0].ToString(), FormatSpeedTrapResult(Convert.ToDouble(reader[1]), !reader.IsDBNull(3)),
-                            Convert.ToInt32(reader[2]));
+                            Convert.ToInt32(reader[2]), reader.IsDBNull(4) ? "Profile unknown" : reader[4].ToString());
                 }
             }
         }
 
-        internal static (string Car, string Time, int Weather, int Orientation)? ReadTimedBest(
+        internal static (string Car, string Time, int Weather, int Orientation, string Profile)? ReadTimedBest(
             SQLiteConnection connection, int trackId, string carClass = "", SQLiteTransaction transaction = null)
         {
             const string sql = @"
-                SELECT r.carName, TRIM(r.Total_Time), COALESCE(r.conditions, 0), COALESCE(r.orientation, 0)
+                SELECT r.carName, TRIM(r.Total_Time), COALESCE(r.conditions, 0), COALESCE(r.orientation, 0), " + RecordProfileName + @"
                 FROM records r
+                " + RecordProfileJoins + @"
                 WHERE r.trackId = @TrackId AND (@Class = '' OR TRIM(r.carClass) = @Class COLLATE NOCASE)
+                  AND " + ComparisonProfileFilter + @"
                   AND " + TimedRecordFilter + @"
                 ORDER BY " + TimedBestOrder + " LIMIT 1;";
             using (var command = new SQLiteCommand(sql, connection, transaction))
@@ -397,7 +872,8 @@ namespace TDU2_Track_Records
                     if (!reader.Read())
                         return null;
                     return (reader[0].ToString(), reader[1].ToString(),
-                            Convert.ToInt32(reader[2]), Convert.ToInt32(reader[3]));
+                            Convert.ToInt32(reader[2]), Convert.ToInt32(reader[3]),
+                            reader.IsDBNull(4) ? "Profile unknown" : reader[4].ToString());
                 }
             }
         }
@@ -437,7 +913,7 @@ namespace TDU2_Track_Records
             int trackId, string column, string record)
         {
             using (var command = new SQLiteCommand(
-                $"UPDATE tracks SET {column} = @Record WHERE id = @TrackId AND {column} IS NOT @Record",
+                $"UPDATE events SET {column} = @Record WHERE id = @TrackId AND {column} IS NOT @Record",
                 connection, transaction))
             {
                 command.Parameters.AddWithValue("@Record", record);

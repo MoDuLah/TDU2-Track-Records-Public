@@ -17,7 +17,8 @@
             CornerRadius="{DynamicResource AppShellCornerRadius}"
             Margin="0"
             >
-        <Grid>
+        <Grid x:Name="DealershipsRoot" Focusable="True" Loaded="DealershipsRoot_Loaded"
+              PreviewKeyDown="DealershipsRoot_PreviewKeyDown">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="20" MinWidth="20" MaxWidth="20"/>
                 <ColumnDefinition/>
@@ -131,12 +132,21 @@
                     <Image x:Name="DealershipImage" Width="225" Height="126" Stretch="Uniform"
                            HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="1" Margin="14,8" VerticalAlignment="Center">
-                        <TextBlock x:Name="DealershipTitleText" Foreground="#FFF2F2F4" FontSize="22" FontWeight="Bold" TextWrapping="Wrap"/>
+                        <DockPanel HorizontalAlignment="Left">
+                            <Button x:Name="PreviousDealershipButton" DockPanel.Dock="Left" Click="PreviousDealership_Click"
+                                    Content="‹" Style="{StaticResource LocationNavigationButtonStyle}" Margin="0,0,7,0"
+                                    ToolTip="Previous dealership (Left arrow)" AutomationProperties.Name="Previous dealership"/>
+                            <Button x:Name="NextDealershipButton" DockPanel.Dock="Right" Click="NextDealership_Click"
+                                    Content="›" Style="{StaticResource LocationNavigationButtonStyle}" Margin="7,0,0,0"
+                                    ToolTip="Next dealership (Right arrow)" AutomationProperties.Name="Next dealership"/>
+                            <TextBlock x:Name="DealershipTitleText" Foreground="#FFF2F2F4" FontSize="22"
+                                       FontWeight="Bold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
                         <TextBlock x:Name="DealershipSubtitleText" Foreground="#FFAAAEB7" FontSize="14" Margin="0,5,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="12">
                         <Border Padding="12,8" Background="#FF0C0E12" BorderBrush="#FF3B3E45" BorderThickness="1" Margin="3">
-                            <StackPanel><TextBlock Text="ISLAND" Foreground="#FFAAAEB7" FontSize="11"/>
+                            <StackPanel><TextBlock x:Name="DealershipIslandLabel" Text="ISLAND" Foreground="#FFAAAEB7" FontSize="11"/>
                                 <TextBlock x:Name="DealershipIslandText" Foreground="#FFF2F2F4" FontSize="16" FontWeight="Bold"/></StackPanel>
                         </Border>
                         <Border Padding="12,8" Background="#FF0C0E12" BorderBrush="#FF3B3E45" BorderThickness="1" Margin="3">

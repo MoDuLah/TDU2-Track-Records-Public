@@ -5,7 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:p="clr-namespace:TDU2_Track_Records.Properties"
         mc:Ignorable="d"
-        Title="Tracks &amp; Events"
+        Title="Events"
         Icon="/TDU2.ico"
         FontFamily="Adobe Gothic Std B"
         FontSize="16"
@@ -62,7 +62,7 @@
                             </Image.Style>
                         </Image>
                     </StackPanel>
-                    <TextBlock Text="Tracks &amp; Events" FontSize="25" FontWeight="Bold" Foreground="White"
+                    <TextBlock Text="Events" FontSize="25" FontWeight="Bold" Foreground="White"
                                VerticalAlignment="Center"/>
                 </DockPanel>
             </Border>

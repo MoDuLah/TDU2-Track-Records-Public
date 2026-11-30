@@ -11,12 +11,13 @@ namespace TDU2_Track_Records
 {
     internal static class VehicleListingCard
     {
-        internal static int ColumnCount(double width, int preferredColumns)
+        internal static int ColumnCount(double width)
         {
             const double minimumCardWidth = 280;
+            const int maximumColumns = 3;
             return width > 0
-                ? Math.Max(1, Math.Min(preferredColumns, (int)(width / minimumCardWidth)))
-                : Math.Max(1, preferredColumns);
+                ? Math.Max(1, Math.Min(maximumColumns, (int)(width / minimumCardWidth)))
+                : maximumColumns;
         }
 
         internal static Border Create(string vehicleName, string vehicleClass, ImageSource photo, object specsTag,

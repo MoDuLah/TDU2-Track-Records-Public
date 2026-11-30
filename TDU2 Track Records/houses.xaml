@@ -20,7 +20,9 @@
         HorizontalContentAlignment="Stretch"
         ScrollViewer.HorizontalScrollBarVisibility="Auto"
         MouseLeftButtonDown="dealerships_MouseLeftButtonDown">
-    <Border BorderBrush="{DynamicResource AppShellBorderBrush}" BorderThickness="{DynamicResource AppShellBorderThickness}"
+    <Border x:Name="HousesRoot" Focusable="True" FocusVisualStyle="{x:Null}"
+            Loaded="HousesRoot_Loaded" PreviewKeyDown="HousesRoot_PreviewKeyDown"
+            BorderBrush="{DynamicResource AppShellBorderBrush}" BorderThickness="{DynamicResource AppShellBorderThickness}"
             CornerRadius="{DynamicResource AppShellCornerRadius}"
             Margin="0"
             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -116,33 +118,8 @@
             </Grid>
 
 
-            <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal"
-                        Margin="0,0,0,6" VerticalAlignment="Top" HorizontalAlignment="Center">
-                <GroupBox x:Name="HouseName" Visibility="Collapsed" HorizontalAlignment="Stretch">
-                    <GroupBox.Header>
-                        <TextBlock x:Name="HouseNameText" MaxWidth="500" TextWrapping="Wrap"
-                                   TextAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                    </GroupBox.Header>
-                    <StackPanel Orientation="Horizontal">
-                        <Image x:Name="HouseImage" Width="245" Height="138" Stretch="Uniform" Margin="5,2,0,0"/>
-                        <StackPanel Orientation="Horizontal" Margin="5,0,0,0">
-                            <GroupBox Header="Rating" VerticalAlignment="Top">
-                                <TextBlock x:Name="HouseRating" FontWeight="Bold" HorizontalAlignment="Center"/>
-                            </GroupBox>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,0">
-                            <GroupBox Header="Price" HorizontalContentAlignment="Center" Padding="5,0,5,0" VerticalAlignment="Top">
-                                <TextBlock x:Name="HousePrice" FontWeight="Bold" HorizontalAlignment="Center" MinWidth="82"/>
-                            </GroupBox>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,0">
-                            <GroupBox Header="Max Slots" VerticalAlignment="Top">
-                                <TextBlock x:Name="HouseMaxSlots" FontWeight="Bold" HorizontalAlignment="Center"/>
-                            </GroupBox>
-                        </StackPanel>
-                    </StackPanel>
-                </GroupBox>
-            </StackPanel>
+            <local:HouseOverview x:Name="HouseName" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
+                                 Margin="5,0,5,6" MaxWidth="1040" Visibility="Collapsed"/>
             <!-- Houses Display -->
             <ScrollViewer x:Name="VehiclesScrollViewer" Grid.Column="1" Grid.Row="3" Grid.ColumnSpan="2"
               Margin="0,4,0,0" Visibility="Collapsed"
