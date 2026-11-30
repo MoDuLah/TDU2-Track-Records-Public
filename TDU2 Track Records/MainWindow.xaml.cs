@@ -1055,15 +1055,12 @@ namespace TDU2_Track_Records
                 ActiveProfileText.ToolTip = $"DATA checked at {DateTime.Now:T}";
                 if (result?.GarageChanged == true)
                     RefreshGarageVehicleChoices();
-                if (latestCapture != null)
+                if (selectLatestCapture)
+                    SelectLiveEvent(latestCapture);
+                if (result?.EventTracking != null && combo_Track.SelectedItem != null && combo_Class.SelectedItem != null)
                 {
-                    if (selectLatestCapture)
-                        SelectLiveEvent(latestCapture);
-                    if (combo_Track.SelectedItem != null && combo_Class.SelectedItem != null)
-                    {
-                        LoadTrackRecord();
-                        CheckProgress();
-                    }
+                    LoadTrackRecord();
+                    CheckProgress();
                 }
                 if (result != null)
                     RefreshSaveViews();
@@ -1899,19 +1896,14 @@ namespace TDU2_Track_Records
                 {
                     connection.Open();
                     int trackId = GetSelectedTrackId();
-                    bool speedTrap = IsSelectedSpeedTrap();
-                    var best = speedTrap
-                        ? EventCatalog.ReadSpeedTrapBest(connection, trackId, selectedClass)
-                        : null;
-                    var timed = speedTrap ? null : EventCatalog.ReadTimedBest(connection, trackId, selectedClass);
-                    txt_lrec.Text = best?.Speed ?? timed?.Time ?? "No Record";
-                    string car = best?.Car ?? timed?.Car;
-                    txt_lrecCar.Text = car == null ? "No Record" : $"{car} · {best?.Profile ?? timed?.Profile}";
-                    int? road = best?.Weather ?? timed?.Weather;
-                    Surface_lrec.Text = road.HasValue ? EventWeather.SurfaceName(road) : string.Empty;
+                    var best = EventCatalog.ReadTrackBest(connection, trackId, selectedClass, IsSelectedSpeedTrap());
+                    txt_lrec.Text = best?.Result ?? "No Record";
+                    txt_lrecCar.Text = best.HasValue ? $"{best.Value.Car} · {best.Value.Profile}" : "No Record";
+                    Surface_lrec.Text = best?.Weather != null ? EventWeather.SurfaceName(best.Value.Weather)
+                        : best.HasValue ? "Surface unverified" : string.Empty;
                     bool hasOrientation = GetRecordOrientation().HasValue;
-                    orientationC_lrec.Visibility = hasOrientation && timed?.Orientation == 0 ? Visibility.Visible : Visibility.Collapsed;
-                    orientationA_lrec.Visibility = hasOrientation && timed?.Orientation == 1 ? Visibility.Visible : Visibility.Collapsed;
+                    orientationC_lrec.Visibility = hasOrientation && best?.Orientation == 0 ? Visibility.Visible : Visibility.Collapsed;
+                    orientationA_lrec.Visibility = hasOrientation && best?.Orientation == 1 ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
             catch (SQLiteException ex)
@@ -2202,11 +2194,9 @@ namespace TDU2_Track_Records
                 operation = $"Load event records for {eventName} (ID {trackId}, {eventType.Value})";
                 int totalRuns;
                 using (var connection = new SQLiteConnection(connectionString))
-                using (var command = new SQLiteCommand("SELECT COALESCE(Runs, 0) FROM events WHERE id=@TrackId;", connection))
                 {
                     connection.Open();
-                    command.Parameters.AddWithValue("@TrackId", trackId);
-                    totalRuns = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                    totalRuns = EventCatalog.ReadRunCount(connection, trackId);
                 }
 
                 var bests = EventCatalog.ReadEventBests(connectionString, trackId, eventType.Value);
@@ -2221,7 +2211,8 @@ namespace TDU2_Track_Records
                 if (savedBests.Count > 0)
                     results.Add("In-game bests by profile (conditions unknown)\n" + string.Join("\n", savedBests));
                 string details = results.Count == 0 ? "No records yet." : string.Join("\n\n", results);
-                AppNotice.Show(this, $"{eventName}\n{totalRuns} recorded runs\n\n{details}",
+                string runLabel = totalRuns == 1 ? "recorded run" : "recorded runs";
+                AppNotice.Show(this, $"{eventName}\n{totalRuns} {runLabel}\n\n{details}",
                     "Event Records", persistent: true);
             }
             catch (Exception ex)

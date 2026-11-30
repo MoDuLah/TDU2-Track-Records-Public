@@ -825,7 +825,83 @@ namespace TDU2_Track_Records
                 WriteTimedBest(connection, transaction, best.Key.TrackId, best.Key.Column, best.Value);
         }
 
-        internal static (string Car, string Speed, int Weather, string Profile)? ReadSpeedTrapBest(
+        internal static (string Car, string Result, int? Weather, int? Orientation, string Profile)? ReadTrackBest(
+            SQLiteConnection connection, int trackId, string carClass, bool speedTrap)
+        {
+            string kind = speedTrap ? "speed" : "time";
+            var saved = SavedEventHistory.Read(connection, trackId)
+                .Where(result => result.Kind == kind && result.Value > 0 &&
+                    (carClass.Length == 0 || string.Equals(result.CarClass?.Trim(), carClass, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(result => speedTrap ? -result.Value : result.Value)
+                .ThenByDescending(result => result.CarName != null)
+                .ThenByDescending(result => result.EffectiveConditions.HasValue)
+                .ThenByDescending(result => result.Orientation.HasValue)
+                .FirstOrDefault();
+
+            if (speedTrap)
+            {
+                var speed = ReadSpeedTrapBest(connection, trackId, carClass);
+                double speedScale = 3.6 * (MeasurementUnits.IsImperial ? MeasurementUnits.MilesPerKilometer : 1);
+                if (speed.HasValue && (saved == null || (!speed.Value.Legacy && speed.Value.Speed >= saved.Value * speedScale)))
+                    return (speed.Value.Car, FormatSpeedTrapResult(speed.Value.Speed, speed.Value.Legacy),
+                        speed.Value.Weather, null, speed.Value.Profile);
+            }
+            else
+            {
+                var timed = ReadTimedBest(connection, trackId, carClass);
+                if (timed.HasValue && (saved == null || SavedEventHistory.TimedOrder(timed.Value.Time) <= saved.Value))
+                    return (timed.Value.Car, timed.Value.Time, timed.Value.Weather, timed.Value.Orientation, timed.Value.Profile);
+            }
+
+            if (saved == null)
+                return null;
+            return (saved.CarName ?? "Car unknown", saved.FormattedValue, saved.EffectiveConditions,
+                saved.Orientation, saved.ProfileName);
+        }
+
+        internal static int ReadRunCount(SQLiteConnection connection, int trackId)
+        {
+            using (var transaction = connection.BeginTransaction(System.Data.IsolationLevel.ReadCommitted))
+            {
+                int recordedCount;
+                using (var command = new SQLiteCommand("SELECT COUNT(*) FROM records WHERE trackId=@TrackId;", connection, transaction))
+                {
+                    command.Parameters.AddWithValue("@TrackId", trackId);
+                    recordedCount = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                }
+
+                // A live attempt can be saved in both records and event history.
+                var recordedAttempts = new HashSet<(string Profile, long Date)>();
+                if (TableExists(connection, transaction, "recorder_imports"))
+                {
+                    const string sql = @"
+                        WITH imported AS (
+                            SELECT CASE WHEN json_valid(i.source_result) THEN json_extract(i.source_result,'$.profile_key') END AS profile,
+                                   CASE WHEN json_valid(i.source_result) THEN json_extract(i.source_result,'$.after.attempt_date') END AS attempted
+                            FROM recorder_imports i JOIN records r ON r.id=i.record_id
+                            WHERE r.trackId=@TrackId
+                        )
+                        SELECT profile, attempted FROM imported WHERE profile IS NOT NULL AND attempted > 0;";
+                    using (var command = new SQLiteCommand(sql, connection, transaction))
+                    {
+                        command.Parameters.AddWithValue("@TrackId", trackId);
+                        using (var reader = command.ExecuteReader())
+                            while (reader.Read())
+                                recordedAttempts.Add((reader.GetString(0).ToUpperInvariant(), reader.GetInt64(1)));
+                    }
+                }
+
+                // A ranking is a best-result snapshot. A round and its capture describe one attempt.
+                int savedCount = SavedEventHistory.Read(connection, trackId, transaction)
+                    .Where(result => result.SourceKind != "ranking" && result.AttemptDate > 0)
+                    .Select(result => (result.ProfileKey.ToUpperInvariant(), result.AttemptDate.Value))
+                    .Distinct().Count(attempt => !recordedAttempts.Contains(attempt));
+                transaction.Commit();
+                return recordedCount + savedCount;
+            }
+        }
+
+        private static (string Car, double Speed, bool Legacy, int Weather, string Profile)? ReadSpeedTrapBest(
             SQLiteConnection connection, int trackId, string carClass)
         {
             string result = $"COALESCE(r.score, r.{AverageSpeedColumn})";
@@ -846,7 +922,7 @@ namespace TDU2_Track_Records
                 {
                     if (!reader.Read())
                         return null;
-                    return (reader[0].ToString(), FormatSpeedTrapResult(Convert.ToDouble(reader[1]), !reader.IsDBNull(3)),
+                    return (reader[0].ToString(), Convert.ToDouble(reader[1], CultureInfo.InvariantCulture), !reader.IsDBNull(3),
                             Convert.ToInt32(reader[2]), reader.IsDBNull(4) ? "Profile unknown" : reader[4].ToString());
                 }
             }

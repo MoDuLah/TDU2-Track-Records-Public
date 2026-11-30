@@ -409,9 +409,23 @@
                                     </DockPanel>
                                 </GroupBox>
                                 <GroupBox x:Name="WeatherGroupBox" Header="Road surface" MinWidth="130">
-                                    <CheckBox x:Name="cb_conditions" Content="Wet road" TabIndex="1002"
+                                    <CheckBox x:Name="cb_conditions" TabIndex="1002"
                                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              ToolTip="Select for a wet surface. Clear for a dry surface."/>
+                                              AutomationProperties.Name="Wet road"
+                                              ToolTip="Select for a wet surface. Clear for a dry surface.">
+                                        <Image Width="24" Height="24">
+                                            <Image.Style>
+                                                <Style TargetType="Image">
+                                                    <Setter Property="Source" Value="Images/sun.png"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsChecked, ElementName=cb_conditions}" Value="True">
+                                                            <Setter Property="Source" Value="Images/rain.png"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Image.Style>
+                                        </Image>
+                                    </CheckBox>
                                 </GroupBox>
                             </DockPanel>
                             <DockPanel x:Name="DockPanelLaps">

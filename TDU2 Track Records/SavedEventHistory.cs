@@ -73,7 +73,7 @@ namespace TDU2_Track_Records
             }
         }
 
-        internal static List<SavedProfileResult> Read(SQLiteConnection connection, int eventId)
+        internal static List<SavedProfileResult> Read(SQLiteConnection connection, int eventId, SQLiteTransaction transaction = null)
         {
             const string sql = @"
                 WITH rankings AS (
@@ -122,7 +122,7 @@ namespace TDU2_Track_Records
             var archivedScorecards = new Dictionary<SavedProfileResult, string>();
             var evidence = new Dictionary<SavedProfileResult, ResultEvidence>();
             var serializer = new JavaScriptSerializer();
-            using (var command = new SQLiteCommand(sql, connection))
+            using (var command = new SQLiteCommand(sql, connection, transaction))
             {
                 command.Parameters.AddWithValue("@Event", eventId);
                 using (var reader = command.ExecuteReader())
