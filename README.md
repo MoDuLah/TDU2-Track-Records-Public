@@ -28,14 +28,16 @@ game. A question mark indicates that the main body colour could not be resolved.
 ## Live event recording
 
 With Track Records open, start TDU2 and use **Live game** on the Events tab
-to see recorder activity and review recent results. Power Laps shows saved
-results by profile and car. Click a row to compare checkpoints or review speed
-camera readings when the game saved that data for the run.
+to see recorder activity and review recent results. On supported game builds,
+Track Records can capture checkpoints live and match them to the saved finish,
+including runs that did not set a new best. Click a Power Laps row to compare
+captured checkpoints or review saved speed-camera readings.
 
-The automatic road-surface mode records Mixed when it can estimate dry and wet
-portions across the run. A finish-only reading is shown separately and leaves
-the whole-run surface unverified. Vehicle Record PB includes captured results
-for the selected car's VIN.
+The recorder detects road surface automatically. It records Mixed when it can
+estimate dry and wet portions across the run. A finish-only reading is shown
+separately. Power Laps displays gearbox and driver-aid badges when these settings
+are known. Use **Saved results** to add them to earlier runs. Vehicle Record PB
+includes captured results for the selected car's VIN.
 
 ## Updates and database maintenance
 

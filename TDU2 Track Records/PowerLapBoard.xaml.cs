@@ -59,7 +59,10 @@ namespace TDU2_Track_Records
 
             RecordRows.ItemsSource = laps.Select(lap =>
             {
-                string entry = $"{lap.carName}  {lap.carClass}  {lap.LapTime}  ·  {lap.DisplayProfile}";
+                string result = $"{lap.LapTime}  ·  {lap.Profile}";
+                string entry = $"{lap.carName}  {lap.carClass}  {result}";
+                bool classShownInHeader = classImagePath != null &&
+                    string.Equals(lap.carClass?.Trim(), restriction, StringComparison.OrdinalIgnoreCase);
                 string directionLabel = lap.Orientation == "0" ? "Clockwise" :
                     lap.Orientation == "1" ? "Anticlockwise" : "Unverified orientation";
                 var rowDirection = lap.Orientation == "0" ? clockwiseIcon : lap.Orientation == "1" ? anticlockwiseIcon : null;
@@ -71,20 +74,23 @@ namespace TDU2_Track_Records
                 int? dryPercent = mixed ? lap.VerifiedSurface?.DryPercent : null;
                 var indicators = new[]
                 {
-                    new { Icon = showSurface && displayedRoad != 1 ? dryIcon : null,
+                    new { Icon = showSurface && (displayedRoad == 0 || mixed) ? dryIcon : null,
                         Percentage = finishOnly ? "Finish" : dryPercent.HasValue ? $"{dryPercent}%" : null },
                     new { Icon = showSurface && (displayedRoad == 1 || mixed) ? wetIcon : null,
                         Percentage = finishOnly ? "Finish" : dryPercent.HasValue ? $"{100 - dryPercent.Value}%" : null }
                 }.Where(indicator => indicator.Icon != null).ToArray();
                 return new
                 {
-                    Text = entry,
-                    AccessibleName = entry + (allDirections ? "  ·  " + directionLabel : "") + "  ·  " + lap.SurfaceDetails,
+                    Text = classShownInHeader ? $"{lap.carName}  {result}" : entry,
+                    AccessibleName = entry + (allDirections ? "  ·  " + directionLabel : "") + "  ·  " + lap.SurfaceDetails +
+                        (lap.DrivingSettings == null ? "" : "  ·  " + lap.DrivingSettings.Description),
+                    lap.DrivingSettings,
                     ShowDirection = allDirections,
                     DirectionIcon = rowDirection,
                     DirectionLabel = directionLabel,
                     Lap = lap,
                     SurfaceIndicators = indicators,
+                    SurfaceUnverified = !displayedRoad.HasValue,
                     lap.SurfaceDetails
                 };
             }).ToList();

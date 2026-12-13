@@ -284,24 +284,14 @@
                         <StackPanel>
                             <GroupBox Header="Live game">
                                 <StackPanel>
-                                    <TextBlock x:Name="LiveEventStatus" Text="No result captured yet" TextWrapping="Wrap"/>
-                                    <TextBlock x:Name="RecorderPhase" Text="Waiting for TDU2" TextWrapping="Wrap"
-                                               Foreground="{DynamicResource AppMutedForegroundBrush}" Margin="0,2,0,5"/>
-                                    <DockPanel LastChildFill="True">
+                                    <DockPanel>
                                         <Button Content="Recent results" DockPanel.Dock="Right"
-                                                Click="RecentEventCaptures_Click" Margin="4,0,0,0"/>
-                                        <ComboBox x:Name="LiveRoadCondition"
-                                                  AutomationProperties.Name="Road condition for automatic records">
-                                            <ComboBoxItem Content="Review only"/>
-                                            <ComboBoxItem Content="Save on dry roads"/>
-                                            <ComboBoxItem Content="Save on wet roads"/>
-                                            <ComboBoxItem x:Name="AutomaticRoadSurfaceMode" Content="Detect surface automatically"/>
-                                        </ComboBox>
+                                                Click="RecentEventCaptures_Click" Margin="8,0,0,0"/>
+                                        <TextBlock x:Name="LiveEventStatus" Text="No result captured yet"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center"/>
                                     </DockPanel>
-                                    <TextBlock x:Name="LiveRoadSurfaceStatus" TextWrapping="Wrap" Margin="0,4,0,0"
-                                               Foreground="{DynamicResource AppMutedForegroundBrush}"/>
-                                    <Button Content="Saved best splits" HorizontalAlignment="Right" Margin="0,4,0,0"
-                                            Click="SavedBestSplits_Click"/>
+                                    <TextBlock x:Name="RecorderPhase" Text="Waiting for TDU2" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource AppMutedForegroundBrush}" Margin="0,2,0,0"/>
                                     <Expander Header="Event Recorder log" Margin="0,6,0,0" Expanded="RecorderLog_Expanded"
                                               Foreground="{DynamicResource AppTitleForegroundBrush}">
                                         <DockPanel Margin="0,5,0,0">
@@ -315,6 +305,8 @@
                                                      AutomationProperties.Name="Event Recorder activity log"/>
                                         </DockPanel>
                                     </Expander>
+                                    <TextBlock x:Name="LiveRoadSurfaceStatus" TextWrapping="Wrap" Margin="0,4,0,0"
+                                               Foreground="{DynamicResource AppMutedForegroundBrush}"/>
                                 </StackPanel>
                             </GroupBox>
                             <Grid x:Name="EventSelectorsPrimaryGrid">

@@ -48,6 +48,8 @@
                     <TextBlock Text="Selected run" Foreground="{DynamicResource AppMutedForegroundBrush}"/>
                     <TextBlock x:Name="SelectedRun" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
                     <TextBlock x:Name="SelectedSource" Foreground="{DynamicResource AppMutedForegroundBrush}" TextWrapping="Wrap"/>
+                    <ContentControl x:Name="SelectedDrivingSettings" ContentTemplate="{StaticResource DrivingSettingsBadges}"
+                                    HorizontalAlignment="Left" Focusable="False"/>
                 </StackPanel>
             </Border>
             <Border x:Name="ReferenceCard" Grid.Column="2" Background="{DynamicResource AppSectionBodyBrush}"
@@ -56,6 +58,8 @@
                     <TextBlock Text="Reference run" Foreground="{DynamicResource AppMutedForegroundBrush}"/>
                     <TextBlock x:Name="ReferenceRun" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
                     <TextBlock x:Name="ReferenceSource" Foreground="{DynamicResource AppMutedForegroundBrush}" TextWrapping="Wrap"/>
+                    <ContentControl x:Name="ReferenceDrivingSettings" ContentTemplate="{StaticResource DrivingSettingsBadges}"
+                                    HorizontalAlignment="Left" Focusable="False"/>
                 </StackPanel>
             </Border>
         </Grid>

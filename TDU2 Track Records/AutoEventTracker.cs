@@ -15,6 +15,7 @@ namespace TDU2_Track_Records
         public string driver_id { get; set; }
         public string selected_vin { get; set; }
         public int? selected_model { get; set; }
+        public DrivingSettings driving_settings { get; set; }
         public List<SavedEventRound> rounds { get; set; }
         public List<SavedCheckpointBest> ranked_checkpoints { get; set; }
         public List<SavedCheckpointBest> ranked_times { get; set; }
@@ -55,7 +56,9 @@ namespace TDU2_Track_Records
         public DateTime? road_sample_at_finish_utc { get; set; }
         public int? road_at_finish { get; set; }
         public EventWeather event_weather { get; set; }
+        public DrivingSettings driving_settings { get; set; }
         public long[] checkpoint_elapsed_ms { get; set; }
+        public bool live_checkpoint_capture { get; set; }
         public long[] camera_readings_mm_s { get; set; }
         public long[] checkpoint_reference_ms { get; set; }
         public string checkpoint_reference_label { get; set; }
@@ -73,6 +76,10 @@ namespace TDU2_Track_Records
 
     internal static class AutoEventTracker
     {
+        internal const string RecorderImportsSchema = @"
+            CREATE TABLE IF NOT EXISTS recorder_imports (
+                result_id TEXT PRIMARY KEY NOT NULL, record_id INTEGER NOT NULL UNIQUE, source_result TEXT NOT NULL);";
+
         internal static bool GameRunning()
         {
             foreach (string name in new[] { "TestDrive2", "TestDrive2Dev", "TestDrive2Dev_LAA_Test" })
@@ -248,37 +255,9 @@ namespace TDU2_Track_Records
             }
         }
 
-        internal static string SavedBest(string connectionString, string profile, int eventId)
-        {
-            if (eventId <= 0)
-                return "Select an event to view its saved best splits.";
-
-            using (var connection = new SQLiteConnection(connectionString))
-            {
-                connection.Open();
-                if (Read(connection, null,
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='saved_event_checkpoint_bests';").Count != 0)
-                {
-                    var rows = Read(connection, null, @"
-                        SELECT e.Name,b.ranking_seconds,b.elapsed_ms FROM saved_event_checkpoint_bests b
-                        JOIN events e ON e.GameEventCode=b.event_code COLLATE NOCASE
-                        WHERE b.profile_key=@Profile AND e.id=@Event;",
-                        ("@Profile", profile), ("@Event", eventId));
-                    if (rows.Count == 1)
-                    {
-                        object[] row = rows[0];
-                        string time = EventCatalog.FormatSavedRaceTime(Convert.ToDecimal(row[1], CultureInfo.InvariantCulture));
-                        long[] points = new JavaScriptSerializer().Deserialize<long[]>((string)row[2]);
-                        return $"{row[0]} · {time}\nIn-game ranking best · car and road conditions unknown" +
-                            FormatCheckpoints(points);
-                    }
-                }
-                return "This event has no checkpoint times in the game's saved ranking.";
-            }
-        }
-
         internal static List<LiveEventCapture> Observe(string connectionString, string profile, EventSaveState previous,
-            EventSaveState current, DateTime saveUtc, int? road, IReadOnlyList<LiveEventWeather.Sample> weatherSamples = null)
+            EventSaveState current, DateTime saveUtc, IReadOnlyList<LiveEventWeather.Sample> weatherSamples,
+            IReadOnlyList<LiveCheckpointCapture.Sample[]> liveCheckpoints = null)
         {
             var outcomes = new List<LiveEventCapture>();
             if (current?.rounds == null || string.Equals(profile, "DevTesting", StringComparison.OrdinalIgnoreCase))
@@ -303,9 +282,7 @@ namespace TDU2_Track_Records
                 connection.Open();
                 using (var transaction = connection.BeginTransaction())
                 {
-                    Execute(connection, transaction, @"
-                        CREATE TABLE IF NOT EXISTS recorder_imports (
-                            result_id TEXT PRIMARY KEY NOT NULL, record_id INTEGER NOT NULL UNIQUE, source_result TEXT NOT NULL);
+                    Execute(connection, transaction, RecorderImportsSchema + @"
                         CREATE TABLE IF NOT EXISTS live_event_captures (
                             result_id TEXT PRIMARY KEY NOT NULL, profile_key TEXT NOT NULL, event_code TEXT NOT NULL,
                             captured_utc TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, source_result TEXT NOT NULL);");
@@ -327,10 +304,10 @@ namespace TDU2_Track_Records
                             profile_key = profile, vehicle_vin = current.selected_vin, vehicle_model = current.selected_model,
                                                         vehicle_verified = current.selected_model.HasValue && !string.IsNullOrEmpty(current.selected_vin) &&
                                 previous.selected_vin == current.selected_vin && previous.selected_model == current.selected_model,
-                            before = previousRound, after = round, road_condition = road
+                            before = previousRound, after = round
                         };
                         string message = Save(connection, transaction, profile, previous, current, previousRound,
-                            round, saveUtc, road, evidence, weatherSamples, out string status, out var detectedEvent);
+                            round, saveUtc, evidence, weatherSamples, liveCheckpoints, out string status, out var detectedEvent);
                         string raw = new JavaScriptSerializer().Serialize(evidence);
                         Execute(connection, transaction, @"
                             INSERT INTO live_event_captures VALUES (@Id,@Profile,@Event,@Utc,@Status,@Detail,@Raw);",
@@ -522,8 +499,9 @@ namespace TDU2_Track_Records
 
         private static string Save(SQLiteConnection connection, SQLiteTransaction transaction, string profile,
             EventSaveState before, EventSaveState after, SavedEventRound previous, SavedEventRound round,
-            DateTime saveUtc, int? road, SavedEventEvidence evidence,
-            IReadOnlyList<LiveEventWeather.Sample> weatherSamples, out string status, out (int Id, string Island, string Type)? detectedEvent)
+            DateTime saveUtc, SavedEventEvidence evidence,
+            IReadOnlyList<LiveEventWeather.Sample> weatherSamples, IReadOnlyList<LiveCheckpointCapture.Sample[]> liveCheckpoints,
+            out string status, out (int Id, string Island, string Type)? detectedEvent)
         {
             status = "review";
             detectedEvent = null;
@@ -544,6 +522,13 @@ namespace TDU2_Track_Records
             double kmh = 0;
             if (type == "Time Attack SP" || type == "Race SP")
                 evidence.checkpoint_elapsed_ms = VerifiedCheckpoints(previous, round, value);
+            if (type == "Time Attack SP" && evidence.checkpoint_elapsed_ms == null && evidence.vehicle_verified &&
+                round.ranking_checkpoints?.Length > 0)
+            {
+                evidence.checkpoint_elapsed_ms = LiveCheckpointCapture.Match(liveCheckpoints, round.attempt_date,
+                    round.ranking_checkpoints.Length, value);
+                evidence.live_checkpoint_capture = evidence.checkpoint_elapsed_ms != null;
+            }
 
             if (type == "Speed Trap SP" && round.ranking_result == -1 && round.ranking_value.HasValue &&
                 Math.Abs(round.ranking_value.Value - value) <= .001 &&
@@ -570,7 +555,10 @@ namespace TDU2_Track_Records
             var history = ClassifyRound(round, type);
             int islandCode = island == "Ibiza" ? 0 : island == "Hawaii" ? 1 : -1;
             double? duration = time ?? (history?.Kind == "time" ? (double?)history.Value.Value : null);
-            if (!road.HasValue && islandCode >= 0)
+            evidence.driving_settings = DrivingSettings.ForAttempt(before.driving_settings, after.driving_settings,
+                round.attempt_date, duration);
+            int? road = null;
+            if (islandCode >= 0)
             {
                 if (duration.HasValue)
                 {
@@ -626,7 +614,7 @@ namespace TDU2_Track_Records
             if (!road.HasValue || !evidence.vehicle_verified)
             {
                 if (!history.HasValue)
-                    return review + (!road.HasValue ? "select dry or wet road" : "car VIN unverified");
+                    return review + (!road.HasValue ? "road surface unverified" : "car VIN unverified");
                 status = "history";
                 return name + " · " + display + " · saved to event history" + weatherLabel;
             }

@@ -5,7 +5,6 @@ using System.Data.SQLite;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
@@ -17,17 +16,16 @@ namespace TDU2_Track_Records
     public partial class powerlap : UserControl
     {
         private readonly string connectionString = Settings.Default.connectionString;
-        private readonly PowerLapGarageMatches garageMatches = new PowerLapGarageMatches();
-        private readonly Dictionary<long, string> garageSuggestions = new Dictionary<long, string>();
         private readonly List<ComboBoxItem> classOptions;
         private string classFilter = "All";
         private string eventTypeFilter = "";
         private bool updatingSelectors;
         private List<Lap> shownLaps;
-        private bool checkingGarages;
         private bool HasResults => shownLaps?.Count > 0;
         private PowerLapSurface SelectedSurface => (PowerLapSurface?)SurfaceSelector.SelectedItem ?? PowerLapSurface.Any;
-        private PowerLapDirection SelectedDirection => (PowerLapDirection?)DirectionSelector.SelectedItem ?? PowerLapDirection.Any;
+        private PowerLapDirection SelectedDirection => SupportsDirection(SelectedTrack)
+            ? (PowerLapDirection?)DirectionSelector.SelectedItem ?? PowerLapDirection.Any
+            : PowerLapDirection.Any;
         private DataRowView SelectedTrack => TrackSelector.SelectedItem is DataRowView track &&
             Convert.ToInt32(track["id"], CultureInfo.InvariantCulture) > 0 ? track : null;
 
@@ -81,7 +79,7 @@ namespace TDU2_Track_Records
                 if (!updatingSelectors)
                 {
                     RefreshAllowedClasses();
-                    ResetResults();
+                    LoadFastestLaps();
                 }
             };
             ClassSelector.SelectionChanged += (sender, args) =>
@@ -92,21 +90,13 @@ namespace TDU2_Track_Records
                     RefreshRecordedTracks();
                 }
             };
-            SurfaceSelector.SelectionChanged += (sender, args) => ResetResults();
-            DirectionSelector.SelectionChanged += (sender, args) => ResetResults();
-            ShowLapsButton.Click += (sender, args) => LoadFastestLaps();
+            SurfaceSelector.SelectionChanged += (sender, args) => LoadFastestLaps();
+            DirectionSelector.SelectionChanged += (sender, args) => LoadFastestLaps();
             ProfileBestsButton.Click += ShowProfileBests;
             SavedCarsButton.Click += ShowSavedCars;
-            GarageMatchesButton.Click += ShowGarageMatches;
             ScreenshotButton.Click += SaveScreenshot;
             CopyScreenshotButton.Click += CopyScreenshot;
-            Loaded += (sender, args) =>
-            {
-                bool reloadResults = shownLaps != null;
-                RefreshRecordedTracks();
-                if (reloadResults)
-                    LoadFastestLaps();
-            };
+            Loaded += (sender, args) => RefreshRecordedTracks();
         }
 
         internal void RefreshLiveResults()
@@ -117,9 +107,25 @@ namespace TDU2_Track_Records
 
         private void LoadFastestLaps()
         {
-            var track = SelectedTrack;
-            if (track == null || ClassSelector.SelectedItem == null)
+            if (updatingSelectors)
                 return;
+
+            var track = SelectedTrack;
+            bool canShow = track != null && ClassSelector.SelectedItem != null;
+            DirectionFilter.Visibility = SupportsDirection(track) ? Visibility.Visible : Visibility.Collapsed;
+            ProfileBestsButton.IsEnabled = canShow;
+            SavedCarsButton.IsEnabled = canShow;
+            if (!canShow)
+            {
+                shownLaps = null;
+                BoardHost.Content = null;
+                BoardHost.Visibility = Visibility.Collapsed;
+                ScreenshotButton.IsEnabled = false;
+                CopyScreenshotButton.IsEnabled = false;
+                PowerLapStatus.Text = TrackSelector.Items.Count <= 1 ? "No events match these filters."
+                    : track != null ? "This event has no supported class." : "Choose an event to view its results.";
+                return;
+            }
 
             int trackId = Convert.ToInt32(track["id"]);
             string carClass = (ClassSelector.SelectedItem as ComboBoxItem)?.Value ?? "All";
@@ -134,11 +140,6 @@ namespace TDU2_Track_Records
             {
                 AppNotice.Show(owner, ex.Message, "Saved results could not be loaded");
                 shownLaps = new List<Lap>();
-            }
-            foreach (var lap in shownLaps.Where(lap => !lap.HasProfile))
-            {
-                if (garageSuggestions.TryGetValue(lap.RecordId, out string suggested))
-                    lap.SuggestedProfile = suggested;
             }
             BoardHost.Visibility = HasResults ? Visibility.Visible : Visibility.Collapsed;
             BoardHost.Content = HasResults ? CreateBoard(track) : null;
@@ -185,7 +186,7 @@ namespace TDU2_Track_Records
                                 }).ToList();
                             var laps = bests.Unlinked.Concat(bests.ByProfileCar).GroupBy(lap => lap.RecordId)
                                 .Select(group => new GarageLapMatch { Lap = group.First(), Candidates = profiles }).ToList();
-                            if (ReviewLapProfiles(owner, eventName, trackId, laps, reviewExisting: true))
+                            if (ReviewLapProfiles(owner, eventName, trackId, laps))
                                 ShowProfileBests(owner, track, surface, direction, carClass);
                         }
                         catch (SQLiteException ex)
@@ -252,59 +253,9 @@ namespace TDU2_Track_Records
             }
         }
 
-        private async void ShowGarageMatches(object sender, RoutedEventArgs e)
+        private bool ReviewLapProfiles(Window owner, string eventName, int trackId, IReadOnlyList<GarageLapMatch> matches)
         {
-            var track = SelectedTrack;
-            if (checkingGarages || track == null)
-                return;
-
-            var owner = Window.GetWindow(this);
-            string eventName = track["Name"].ToString();
-            int trackId = Convert.ToInt32(track["id"]);
-            double distanceKm = track["Length"] == DBNull.Value ? 0 : Convert.ToDouble(track["Length"]);
-            string carClass = (ClassSelector.SelectedItem as ComboBoxItem)?.Value ?? "All";
-            checkingGarages = true;
-            GarageMatchesButton.IsEnabled = false;
-            GarageMatchesButton.Content = "Checking garages…";
-            try
-            {
-                var laps = new LapDataAccess(connectionString).GetFastestLapForEachCar(trackId,
-                    (int)SelectedSurface, (int)SelectedDirection, carClass, owner);
-                var unknown = laps.Where(lap => !lap.HasProfile).ToList();
-                bool imperial = MeasurementUnits.IsImperial;
-                var report = await Task.Run(() => garageMatches.Find(connectionString, unknown, distanceKm, imperial));
-                foreach (var match in report.Matches)
-                {
-                    garageSuggestions.Remove(match.Lap.RecordId);
-                    var suggestion = match.Candidates.FirstOrDefault(candidate => candidate.ProfileKey == match.SuggestedProfileKey);
-                    if (suggestion != null)
-                        garageSuggestions[match.Lap.RecordId] = suggestion.ProfileName;
-                }
-                if (TrackSelector.SelectedValue != null && Convert.ToInt32(TrackSelector.SelectedValue) == trackId)
-                    LoadFastestLaps();
-
-                Action review = null;
-                if (report.Matches.Any(match => match.Candidates.Count > 0))
-                    review = () => ReviewLapProfiles(owner, eventName, trackId, report.Matches, reviewExisting: false);
-                AppNotice.Show(owner, report.Text, $"{eventName} · Garage matches", persistent: true, copyable: true,
-                    actionText: "Review matches", action: review);
-            }
-            catch (Exception ex)
-            {
-                AppNotice.Show(owner, ex.Message, "Garage matches could not be loaded", persistent: true);
-            }
-            finally
-            {
-                checkingGarages = false;
-                GarageMatchesButton.IsEnabled = SelectedTrack != null && ClassSelector.SelectedItem != null;
-                GarageMatchesButton.Content = "Garage matches";
-            }
-        }
-
-        private bool ReviewLapProfiles(Window owner, string eventName, int trackId, IReadOnlyList<GarageLapMatch> matches,
-            bool reviewExisting)
-        {
-            if (!matches.Any(match => (reviewExisting || !match.Lap.HasProfile) && match.Candidates.Count > 0))
+            if (!matches.Any(match => match.Candidates.Count > 0))
                 return false;
 
             var reader = new LapDataAccess(connectionString);
@@ -320,11 +271,10 @@ namespace TDU2_Track_Records
                     match.Lap.StoredTime = savedTime;
                     match.Lap.LapTime = savedTime;
                 }
-                garageSuggestions.Remove(match.Lap.RecordId);
                 if (TrackSelector.SelectedValue != null && Convert.ToInt32(TrackSelector.SelectedValue) == trackId)
                     LoadFastestLaps();
                 return true;
-            }, reviewExisting, (match, candidate) => reader.FindSavedTime(trackId, candidate.ProfileKey, match.Lap.StoredTime));
+            }, (match, candidate) => reader.FindSavedTime(trackId, candidate.ProfileKey, match.Lap.StoredTime));
             review.ShowDialog();
             return review.HasChanges;
         }
@@ -415,28 +365,6 @@ namespace TDU2_Track_Records
         {
             return track != null && track["Laps"] != DBNull.Value &&
                    EventCatalog.SupportsOrientation(track["RaceType"].ToString(), Convert.ToInt32(track["Laps"]));
-        }
-
-        private void ResetResults()
-        {
-            var track = SelectedTrack;
-            bool canShow = track != null && ClassSelector.SelectedItem != null;
-            DirectionFilter.Visibility = SupportsDirection(track) ? Visibility.Visible : Visibility.Collapsed;
-            ShowLapsButton.IsEnabled = canShow;
-            ProfileBestsButton.IsEnabled = canShow;
-            SavedCarsButton.IsEnabled = canShow;
-            GarageMatchesButton.IsEnabled = canShow && !checkingGarages;
-            shownLaps = null;
-            BoardHost.Content = null;
-            BoardHost.Visibility = Visibility.Collapsed;
-            ScreenshotButton.IsEnabled = false;
-            CopyScreenshotButton.IsEnabled = false;
-            if (TrackSelector.Items.Count <= 1)
-                PowerLapStatus.Text = "No events match these filters.";
-            else if (track != null && !canShow)
-                PowerLapStatus.Text = "This event has no supported class.";
-            else
-                PowerLapStatus.Text = "Choose your filters, then select Show Laps.";
         }
 
         private void RefreshAllowedClasses()
@@ -538,11 +466,12 @@ namespace TDU2_Track_Records
                     if (TrackSelector.SelectedIndex < 0)
                         TrackSelector.SelectedIndex = 0;
                     RefreshAllowedClasses();
-                    ResetResults();
                 }
             }
             catch (Exception ex)
             {
+                TrackSelector.ItemsSource = null;
+                RefreshAllowedClasses();
                 AppNotice.Show(Window.GetWindow(this), $"An error occurred while loading events:\n{ex.Message}",
                     "Power Laps", persistent: true);
             }
@@ -550,6 +479,7 @@ namespace TDU2_Track_Records
             {
                 updatingSelectors = false;
             }
+            LoadFastestLaps();
         }
     }
 
@@ -566,6 +496,7 @@ namespace TDU2_Track_Records
         public string carClass { get; set; }
         public string WeatherConditions { get; set; }
         internal EventWeather Surface { get; set; }
+        internal DrivingSettings DrivingSettings { get; set; }
         internal int? FinishRoad { get; set; }
         internal int? RoadCondition => int.TryParse(WeatherConditions, out int code) &&
             (code == 0 || code == 1 || code == EventWeather.MixedRoad) ? (int?)code : null;
@@ -584,8 +515,6 @@ namespace TDU2_Track_Records
         internal long RecordId { get; set; }
         internal string ProfileKey { get; set; }
         internal string StoredTime { get; set; }
-        internal string SuggestedProfile { get; set; }
-        internal string DisplayProfile => !HasProfile && SuggestedProfile != null ? $"{SuggestedProfile} (suggested)" : Profile;
  
     }
 
@@ -647,6 +576,7 @@ namespace TDU2_Track_Records
                         hasRecorderImports = table.ExecuteScalar() != null;
                     string evidenceColumn = hasRecorderImports ? "ri.source_result" : "NULL";
                     string evidenceJoin = hasRecorderImports ? "LEFT JOIN recorder_imports ri ON ri.record_id=r.id" : "";
+                    string drivingIdentity = hasRecorderImports ? DrivingSettings.ImportedRecordIdentity : DrivingSettings.RecordIdentity;
                     string finishRoad = hasRecorderImports ? @"CASE WHEN json_valid(ri.source_result)
                         THEN json_extract(ri.source_result,'$.road_at_finish') END" : "NULL";
                     // Older captures could be labelled mixed when only the rainfall changed.
@@ -661,10 +591,14 @@ namespace TDU2_Track_Records
                     const string hasOrientation = "COALESCE(t.Laps, 0) > 1 AND t.RaceType IN ('Race SP', 'Race MP', 'Race RMP', 'Eliminator SP')";
                     string query = @"
                     WITH surfaced AS (
-                        SELECT r.*, " + surfaceCondition + @" AS SurfaceCode, " + evidenceColumn + @" AS SurfaceEvidence, " + finishRoad + @" AS FinishRoad
-                        FROM records r " + evidenceJoin + @" WHERE r.trackId=@TrackId
+                        SELECT r.*, " + surfaceCondition + @" AS SurfaceCode, " + evidenceColumn + @" AS SurfaceEvidence, " + finishRoad + @" AS FinishRoad,
+                               settings.shift_type AS ManualShift, settings.driving_mode AS ManualAssist
+                        FROM records r " + evidenceJoin + @"
+                        LEFT JOIN event_driving_settings settings ON settings.result_identity=" + drivingIdentity + @"
+                        WHERE r.trackId=@TrackId
                     ), ranked AS (
                         SELECT r.id, r.carName, r.Total_Time, r.carClass, r.SurfaceCode AS conditions, r.SurfaceEvidence, r.FinishRoad,
+                               r.ManualShift, r.ManualAssist,
                                r.score, r.Average_Speed_Metric, " + rules.Value + @" AS Result,
                                " + EventCatalog.RecordProfile + @" AS profile_key,
                                " + EventCatalog.RecordProfileName + @" AS profile_name,
@@ -678,7 +612,8 @@ namespace TDU2_Track_Records
                                    ORDER BY " + rules.Order + @"
                                ) AS profile_position,
                                ROW_NUMBER() OVER (
-                                   PARTITION BY " + EventCatalog.RecordProfile + @", r.carName COLLATE NOCASE, r.carClass COLLATE NOCASE
+                                   PARTITION BY " + EventCatalog.RecordProfile + @", r.carName COLLATE NOCASE, r.carClass COLLATE NOCASE,
+                                                CASE WHEN @AnySurface=1 AND r.SurfaceCode IN (0,1,4) THEN r.SurfaceCode END
                                    ORDER BY " + rules.Order + @"
                                ) AS profile_car_position
                         FROM surfaced r
@@ -698,11 +633,12 @@ namespace TDU2_Track_Records
                            COALESCE(r.profile_name, 'Profile unknown') AS profile_name, r.car_position,
                            r.profile_key, r.profile_key IS NOT NULL AS has_profile,
                            r.profile_key IS NOT NULL AND r.profile_position=1 AS is_profile_best,
-                           r.profile_car_position, r.SurfaceEvidence, r.FinishRoad
+                           r.profile_car_position, r.SurfaceEvidence, r.FinishRoad, r.ManualShift, r.ManualAssist
                     FROM ranked r
                     WHERE r.car_position=1 OR r.profile_car_position=1 OR (r.profile_key IS NOT NULL AND r.profile_position=1)
                     ORDER BY " + rules.Order + ";";
 
+                    var evidenceSerializer = new System.Web.Script.Serialization.JavaScriptSerializer();
                     using (var command = new SQLiteCommand(query, connection))
                     {
                         command.Parameters.AddWithValue("@TrackId", trackId);
@@ -728,6 +664,10 @@ namespace TDU2_Track_Records
                                     StoredTime = time,
                                     WeatherConditions = reader["conditions"].ToString(),
                                     Surface = EventWeather.FromEvidence(reader["SurfaceEvidence"] as string),
+                                    DrivingSettings = DrivingSettings.WithManualSettings(
+                                        DrivingSettings.FromEvidence(reader["SurfaceEvidence"] as string, evidenceSerializer),
+                                        reader.IsDBNull(reader.GetOrdinal("ManualShift")) ? (int?)null : Convert.ToInt32(reader["ManualShift"]),
+                                        reader.IsDBNull(reader.GetOrdinal("ManualAssist")) ? (int?)null : Convert.ToInt32(reader["ManualAssist"])),
                                     FinishRoad = reader["FinishRoad"] == DBNull.Value ? (int?)null : Convert.ToInt32(reader["FinishRoad"]),
                                     Orientation = reader["orientation"].ToString(),
                                     Profile = reader["profile_name"].ToString(),

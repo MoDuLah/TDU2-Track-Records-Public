@@ -24,6 +24,42 @@
                 <ResourceDictionary Source="Themes\ToolTip.xaml"/>
                 <ResourceDictionary Source="Themes\Appearance\Hud.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="DrivingSettingsBadges">
+                <StackPanel Orientation="Horizontal">
+                    <Border Background="#30343A" CornerRadius="3" Margin="5,0,0,0" Padding="4,0"
+                            Height="22" VerticalAlignment="Center" ToolTip="{Binding GearboxName}"
+                            AutomationProperties.Name="{Binding GearboxName}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding GearboxCode, FallbackValue={x:Null}}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding GearboxCode}" FontFamily="Segoe UI" FontSize="13"
+                                   FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
+                    </Border>
+                    <Border Background="#30343A" CornerRadius="3" Margin="4,0,0,0" Width="24" Height="22"
+                            VerticalAlignment="Center" ToolTip="{Binding AssistName}"
+                            AutomationProperties.Name="{Binding AssistName}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding AssistName, FallbackValue={x:Null}}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <Path Data="M 12,2 A 10,10 0 1 1 12,22 A 10,10 0 1 1 12,2 Z M 3,9 L 8,9 L 12,12 L 16,9 L 21,9 M 12,12 L 12,18"
+                              Stroke="{Binding AssistColor}" StrokeThickness="2" StrokeLineJoin="Round"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stretch="Uniform"
+                              Width="17" Height="17"/>
+                    </Border>
+                </StackPanel>
+            </DataTemplate>
             <!-- Replace the theme's default dotted focus adorner across the application. -->
             <Style x:Key="{x:Static SystemParameters.FocusVisualStyleKey}" TargetType="{x:Type Control}">
                 <Setter Property="Template" Value="{x:Null}"/>

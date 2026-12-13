@@ -120,6 +120,20 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                    <TextBlock DockPanel.Dock="Right" Text="?" ToolTip="{Binding SurfaceDetails}"
+                                               VerticalAlignment="Center" Margin="6,0,0,0"
+                                               Foreground="#FF191919" FontFamily="Segoe UI" FontSize="17" FontWeight="SemiBold">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding SurfaceUnverified}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                     <Border DockPanel.Dock="Right" Width="24" Height="24" Margin="8,0,0,0" CornerRadius="3"
                                             Background="#FF35383D" VerticalAlignment="Center" ToolTip="{Binding DirectionLabel}"
                                             AutomationProperties.Name="{Binding DirectionLabel}">
@@ -149,6 +163,8 @@
                                             </TextBlock>
                                         </Grid>
                                     </Border>
+                                    <ContentControl DockPanel.Dock="Right" VerticalAlignment="Center" Focusable="False"
+                                                    Content="{Binding DrivingSettings}" ContentTemplate="{StaticResource DrivingSettingsBadges}"/>
                                     <TextBlock Text="{Binding Text}" TextAlignment="Center"
                                                FontFamily="Bradley Hand ITC, Segoe Print" FontSize="26"
                                                FontWeight="Bold" Foreground="Black"/>

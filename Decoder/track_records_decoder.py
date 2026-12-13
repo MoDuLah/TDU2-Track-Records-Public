@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import struct
 import sys
 import time
 from collections import Counter
@@ -92,6 +93,31 @@ def contest_title(row):
 def _source_signature(path):
     stat = path.stat()
     return stat.st_size, stat.st_mtime_ns
+
+
+def read_driving_options(data_path, profile):
+    path = data_path.with_name("OPTIONS")
+    try:
+        size, modified_ns = _source_signature(path)
+        if not 0 < size <= MAX_SAVE_SIZE:
+            return None
+        raw = path.read_bytes()
+        if len(raw) != size or _source_signature(path) != (size, modified_ns):
+            return None
+        decoded, _, name = engine.decrypt_save_file(raw, profile, "OPTIONS")
+        root, options = engine.decode_xmbf_to_dict(decoded)
+    except (OSError, ValueError, IndexError, struct.error):
+        return None
+
+    if name.upper() != "OPTIONS" or root != "PlayerOptions":
+        return None
+    shift_type, driving_mode = options.get("ShiftType"), options.get("DrivingMode")
+    shift_type = shift_type if type(shift_type) is int and shift_type in (0, 1, 2, 3) else None
+    driving_mode = driving_mode if type(driving_mode) is int and driving_mode in (0, 1, 2) else None
+    if shift_type is None and driving_mode is None:
+        return None
+    return {"shift_type": shift_type, "driving_mode": driving_mode,
+            "modified_unix_ms": modified_ns // 1_000_000}
 
 
 def ranking_checkpoint_span(row, points):
@@ -304,6 +330,8 @@ def build_snapshot(session, path):
         })
 
     profile_key = path.parent.parent.name if path.parent.name.upper() == "PLAYERSAVE" else session.profile
+    event_tracking = event_tracking_snapshot(session.data, profile_key, selected_vehicle)
+    event_tracking["driving_settings"] = read_driving_options(path, profile_key)
     return {
         "format_version": 1,
         "has_vehicle_vins": True,
@@ -317,7 +345,7 @@ def build_snapshot(session, path):
         },
         "vehicles": vehicles,
         "contest_results": contests,
-        "event_tracking": event_tracking_snapshot(session.data, profile_key, selected_vehicle),
+        "event_tracking": event_tracking,
         "licences": [
             {"name": row.get("Name"), "passed": row.get("Passed")}
             for row in session.data.get("PlayerLicenses", {}).get("Licenses", [])

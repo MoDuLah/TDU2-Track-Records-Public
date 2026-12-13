@@ -48,13 +48,15 @@ namespace TDU2_Track_Records
                 ? Settings.Default.saveCheckIntervalSeconds : 2;
         private static readonly TimeSpan SaveStabilityDelay = TimeSpan.FromSeconds(2);
         private readonly DispatcherTimer _liveSaveTimer = new DispatcherTimer();
-        private readonly DispatcherTimer _gameProcessTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private readonly DispatcherTimer _gameProcessTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         private readonly GameWeatherReader _gameWeather = new GameWeatherReader();
         private readonly LiveEventWeather _eventWeather = new LiveEventWeather();
+        private readonly LiveCheckpointCapture _liveCheckpoints = new LiveCheckpointCapture();
+        private DateTime _nextGamePoll;
         private bool _readingWeather;
         private bool _gameRunning;
         private EventSaveState _eventBaseline;
-        private const string WaitingForStableData = "Waiting for DATA to settle…";
+        private const string WaitingForStableData = "Waiting for the profile save to settle…";
         private const string CheckingFinalSave = "Checking for a final save…";
         private readonly Queue<string> _recorderLog = new Queue<string>();
         private string _lastRecorderMessage;
@@ -143,7 +145,6 @@ namespace TDU2_Track_Records
         {
 
             InitializeComponent();
-            LiveRoadCondition.SelectedItem = AutomaticRoadSurfaceMode;
             AppNotice.Attach(this, NoticeHost, MainScaleViewbox);
             InitializeHudLayout();
             InitializeSaveProfiles();
@@ -785,6 +786,7 @@ namespace TDU2_Track_Records
         {
             _liveSaveProfile = profile;
             _eventWeather.Reset();
+            _liveCheckpoints.Reset();
             _eventBaseline = null;
             _syncedSave = null;
             _retrySaveAfter = DateTime.MinValue;
@@ -796,7 +798,7 @@ namespace TDU2_Track_Records
                 LogRecorderActivity("Waiting for an active save profile.", "Waiting for a save profile");
             else
                 LogRecorderActivity($"Active profile · {profile.ProfileName}",
-                    _gameRunning ? "Waiting to read DATA" : "Waiting for TDU2");
+                    _gameRunning ? "Waiting to read the profile" : "Waiting for TDU2");
         }
 
         internal void RefreshSaveCheckInterval()
@@ -824,8 +826,14 @@ namespace TDU2_Track_Records
 
         private async void GameProcessTimer_Tick(object sender, EventArgs e)
         {
-            if (UpdateGameProcess())
-                _ = CheckLiveSaveAsync();
+            DateTime now = DateTime.UtcNow;
+            bool sampleWeather = now >= _nextGamePoll && !_readingWeather;
+            if (sampleWeather)
+            {
+                _nextGamePoll = now.AddSeconds(1);
+                if (UpdateGameProcess())
+                    _ = CheckLiveSaveAsync();
+            }
             if (_readingWeather)
                 return;
             if (!_gameRunning)
@@ -839,9 +847,14 @@ namespace TDU2_Track_Records
             _readingWeather = true;
             try
             {
-                var sample = await Task.Run(() => _gameWeather.Read());
+                var samples = await Task.Run(() => (Weather: sampleWeather ? _gameWeather.Read() : null,
+                    Checkpoint: _gameWeather.ReadCheckpoint()));
                 if (_windowClosed || !_gameRunning || !ReferenceEquals(profile, _liveSaveProfile))
                     return;
+                _liveCheckpoints.Add(samples.Checkpoint);
+                if (!sampleWeather)
+                    return;
+                var sample = samples.Weather;
                 _eventWeather.Add(sample);
                 LiveRoadSurfaceStatus.Text = sample == null
                     ? _gameWeather.UnavailableReason ?? "Waiting for road surface readings"
@@ -864,16 +877,17 @@ namespace TDU2_Track_Records
             if (running)
             {
                 _eventWeather.Reset();
+                _liveCheckpoints.Reset();
                 _eventBaseline = null;
                 _syncedSave = null;
                 _retrySaveAfter = DateTime.MinValue;
                 LiveEventStatus.Text = "No result captured yet";
                 LogRecorderActivity("TDU2 detected. Waiting to read the active save.",
-                    _liveSaveProfile == null ? "Waiting for a save profile" : "Waiting to read DATA");
+                    _liveSaveProfile == null ? "Waiting for a save profile" : "Waiting to read the profile");
             }
             else
             {
-                LogRecorderActivity("TDU2 closed. Checking for a final DATA write.",
+                LogRecorderActivity("TDU2 closed. Checking for a final profile save.",
                     _liveSaveProfile == null ? "Waiting for a save profile" : CheckingFinalSave);
             }
             UpdateGameStatus();
@@ -944,26 +958,6 @@ namespace TDU2_Track_Records
             }
         }
 
-        private void SavedBestSplits_Click(object sender, RoutedEventArgs e)
-        {
-            const string title = "Saved best splits";
-            if (_liveSaveProfile == null)
-            {
-                AppNotice.Show(this, "Select a save profile to view its saved best splits.", title, persistent: true);
-                return;
-            }
-            try
-            {
-                int eventId = combo_Track.SelectedItem is DataRowView ? GetSelectedTrackId() : 0;
-                AppNotice.Show(this, AutoEventTracker.SavedBest(connectionString, _liveSaveProfile.ProfileKey, eventId),
-                    title, persistent: true);
-            }
-            catch (SQLiteException ex)
-            {
-                AppNotice.Show(this, ex.Message, title);
-            }
-        }
-
         private async Task CheckLiveSaveAsync()
         {
             var profile = _liveSaveProfile;
@@ -979,8 +973,8 @@ namespace TDU2_Track_Records
                     profile.SourceAvailable = false;
                     UpdateActiveProfileChrome(profile);
                     UpdateGameStatus();
-                    if (RecorderPhase.Text != "Waiting for DATA")
-                        LogRecorderActivity("The active profile's DATA file could not be found.", "Waiting for DATA");
+                    if (RecorderPhase.Text != "Waiting for the profile save")
+                        LogRecorderActivity("The active profile's save file could not be found.", "Waiting for the profile save");
                     return;
                 }
 
@@ -991,14 +985,14 @@ namespace TDU2_Track_Records
                     {
                         _eventBaseline = null;
                         if (RecorderPhase.Text == CheckingFinalSave)
-                            LogRecorderActivity("The last DATA write is already processed.", "Waiting for TDU2");
+                            LogRecorderActivity("The latest profile save has already been processed.", "Waiting for TDU2");
                     }
                     return;
                 }
 
                 _liveSaveSyncInProgress = true;
                 if (RecorderPhase.Text != WaitingForStableData)
-                    LogRecorderActivity("DATA detected. Waiting for the file to finish writing.", WaitingForStableData);
+                    LogRecorderActivity("Profile detected. Waiting for the file to finish writing.", WaitingForStableData);
                 await Task.Delay(SaveStabilityDelay);
                 if (_windowClosed || !ReferenceEquals(profile, _liveSaveProfile))
                     return;
@@ -1006,7 +1000,7 @@ namespace TDU2_Track_Records
                 if (!file.Exists || stamp != (file.LastWriteTimeUtc, file.CreationTimeUtc, file.Length))
                     return;
 
-                LogRecorderActivity("Reading DATA and syncing the active profile.", "Reading DATA…");
+                LogRecorderActivity("Reading and syncing the active profile.", "Reading profile…");
                 GarageImportResult result = await SaveGameGarageImport.ImportLiveDataAsync(
                     connectionString, profile.DataPath, requiredActiveProfile: profile.ProfileKey);
                 if (_windowClosed || !ReferenceEquals(profile, _liveSaveProfile))
@@ -1018,16 +1012,15 @@ namespace TDU2_Track_Records
                 {
                     var previous = _eventBaseline;
                     var current = result.EventTracking;
-                    LogRecorderActivity(previous == null ? "Reading the initial event results from DATA." : "Checking for changed event results.",
+                    LogRecorderActivity(previous == null ? "Reading the initial event results from the profile." : "Checking for changed event results.",
                         "Checking event results…");
-                    int mode = LiveRoadCondition.SelectedIndex;
-                    int? road = mode == 1 || mode == 2 ? (int?)(mode - 1) : null;
-                    var weatherSamples = mode == 3 ? _eventWeather.Snapshot() : null;
+                    var weatherSamples = _eventWeather.Snapshot();
+                    var liveCheckpoints = _liveCheckpoints.Snapshot();
                     var captures = await Task.Run(() =>
                     {
                         AutoEventTracker.ArchiveSavedBests(connectionString, profile.ProfileKey, current);
                         return AutoEventTracker.Observe(connectionString,
-                            profile.ProfileKey, previous, current, stamp.LastWriteTimeUtc, road, weatherSamples);
+                            profile.ProfileKey, previous, current, stamp.LastWriteTimeUtc, weatherSamples, liveCheckpoints);
                     });
                     if (_windowClosed || !ReferenceEquals(profile, _liveSaveProfile))
                         return;
@@ -1037,7 +1030,7 @@ namespace TDU2_Track_Records
                         LogRecorderActivity(capture.Detail);
                     if (captures.Count == 0)
                         LogRecorderActivity(previous == null ? "Saved event results checked. Baseline ready." :
-                            "DATA processed. No new event result found.");
+                            "Profile processed. No new event result found.");
                     if (captures.Count > 0)
                     {
                         latestCapture = captures.Last();
@@ -1046,13 +1039,13 @@ namespace TDU2_Track_Records
                     }
                 }
                 else
-                    LogRecorderActivity("DATA processed. This save supplied no event data.");
-                RecorderPhase.Text = _gameRunning ? "Waiting for the next DATA write" : "Waiting for TDU2";
+                    LogRecorderActivity("Profile processed. This save supplied no event data.");
+                RecorderPhase.Text = _gameRunning ? "Waiting for the next profile save" : "Waiting for TDU2";
                 _syncedSave = stamp;
                 profile.SourceAvailable = true;
                 UpdateActiveProfileChrome(profile);
                 UpdateGameStatus();
-                ActiveProfileText.ToolTip = $"DATA checked at {DateTime.Now:T}";
+                ActiveProfileText.ToolTip = $"Profile checked at {DateTime.Now:T}";
                 if (result?.GarageChanged == true)
                     RefreshGarageVehicleChoices();
                 if (selectLatestCapture)
@@ -1070,8 +1063,8 @@ namespace TDU2_Track_Records
                 if (!_windowClosed && ReferenceEquals(profile, _liveSaveProfile))
                 {
                     _retrySaveAfter = DateTime.UtcNow.AddSeconds(10);
-                    LogRecorderActivity($"DATA sync failed · {ex.GetType().Name} · {ex.Message}",
-                        "Retrying DATA in 10 seconds");
+                    LogRecorderActivity($"Profile sync failed · {ex.GetType().Name} · {ex.Message}",
+                        "Retrying profile sync in 10 seconds");
                     ActiveProfileText.Text = $"Profile: {profile.ProfileName} / Sync retry";
                     ActiveProfileText.ToolTip = ex.Message;
                     if (_gameRunning)

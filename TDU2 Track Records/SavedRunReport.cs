@@ -93,7 +93,8 @@ namespace TDU2_Track_Records
             bool hasEarlier = reference?.Length == points.Length && ValidIncreasing(reference) &&
                 !string.IsNullOrWhiteSpace(evidence.checkpoint_reference_label);
             return new RunReportData(lap, points,
-                ranking ? "Saved ranking checkpoints" : "Checkpoints captured for this attempt",
+                ranking ? "Saved ranking checkpoints" : evidence?.live_checkpoint_capture == true
+                    ? "Checkpoints captured live" : "Checkpoints captured for this attempt",
                 hasEarlier ? reference : null, hasEarlier ? evidence.checkpoint_reference_label : null);
         }
 
@@ -254,6 +255,7 @@ namespace TDU2_Track_Records
         {
             public long[] splits_ms { get; set; }
             public long[] checkpoint_elapsed_ms { get; set; }
+            public bool live_checkpoint_capture { get; set; }
             public long[] checkpoint_reference_ms { get; set; }
             public string checkpoint_reference_label { get; set; }
             public long[] camera_readings_mm_s { get; set; }

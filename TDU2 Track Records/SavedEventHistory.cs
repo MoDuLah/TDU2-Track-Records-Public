@@ -27,7 +27,7 @@ namespace TDU2_Track_Records
             );
             CREATE INDEX IF NOT EXISTS saved_event_results_by_event ON saved_event_results(event_code,profile_key);
             CREATE UNIQUE INDEX IF NOT EXISTS saved_event_results_rank_value
-                ON saved_event_results(profile_key,event_code,result_kind,result_value) WHERE source_kind='ranking';" + SavedRunReport.CameraSchema;
+                ON saved_event_results(profile_key,event_code,result_kind,result_value) WHERE source_kind='ranking';" + SavedRunReport.CameraSchema + DrivingSettings.ManualSchema + AutoEventTracker.RecorderImportsSchema;
 
         internal static void NormalizeFinishObservations(SQLiteConnection connection)
         {
@@ -108,11 +108,14 @@ namespace TDU2_Track_Records
                     CASE WHEN json_valid(h.raw_data) THEN CASE
                         WHEN json_extract(h.raw_data,'$.vehicle_verified')=1
                             AND json_extract(h.raw_data,'$.vehicle_model')=car.id
-                        THEN json_extract(h.raw_data,'$.vehicle_vin') END END
+                        THEN json_extract(h.raw_data,'$.vehicle_vin') END END, settings.shift_type, settings.driving_mode,
+                    " + DrivingSettings.SavedResultIdentity + @", h.source_ref,
+                    (" + EventCatalog.CasinoTrialCar + @") IS NOT NULL
                 FROM results h
                 JOIN events e ON e.GameEventCode=h.event_code COLLATE NOCASE
                 LEFT JOIN save_profiles p ON p.profile_key=h.profile_key COLLATE NOCASE
-                LEFT JOIN vehicles car ON car.id=h.vehicle_id
+                LEFT JOIN vehicles car ON car.id=COALESCE(" + EventCatalog.CasinoTrialCar + @",h.vehicle_id)
+                LEFT JOIN event_driving_settings settings ON settings.result_identity=" + DrivingSettings.SavedResultIdentity + @"
                 WHERE e.id=@Event AND " + EventCatalog.ComparisonProfileFilter + @"
                     AND h.profile_key COLLATE NOCASE <> 'DevTesting'
                 ORDER BY COALESCE(NULLIF(p.profile_name,''),h.profile_key) COLLATE NOCASE,
@@ -141,15 +144,21 @@ namespace TDU2_Track_Records
                             Conditions = reader.IsDBNull(11) ? (int?)null : reader.GetInt32(11),
                             ReportedAtCentiseconds = Convert.ToBoolean(reader.GetValue(12), CultureInfo.InvariantCulture),
                             Orientation = reader.IsDBNull(14) ? (int?)null : reader.GetInt32(14),
-                            VehicleVin = reader.GetValue(15) as string
+                            VehicleVin = reader.GetValue(15) as string,
+                            DrivingSettingsIdentity = reader.GetValue(18) as string,
+                            SourceRef = reader.GetValue(19) as string,
+                            HasFixedCar = reader.GetBoolean(20)
                         };
                         string raw = reader.GetValue(13) as string;
                         result.FinishRoad = EventWeather.FinishRoadFromEvidence(raw);
+                        result.DrivingSettings = DrivingSettings.WithManualSettings(DrivingSettings.FromEvidence(raw, serializer),
+                            reader.IsDBNull(16) ? (int?)null : reader.GetInt32(16),
+                            reader.IsDBNull(17) ? (int?)null : reader.GetInt32(17));
                         var surface = EventWeather.FromEvidence(raw);
                         if (surface != null && (!result.Conditions.HasValue || result.Conditions == surface.Road))
                             result.Surface = surface;
                         results.Add(result);
-                        var proof = ReadEvidence(result, raw, serializer);
+                        var proof = ReadEvidence(raw, serializer);
                         if (proof != null)
                             evidence.Add(result, proof);
                         string scorecard = ArchivedScorecardKey(result, proof, serializer);
@@ -185,9 +194,9 @@ namespace TDU2_Track_Records
             return results;
         }
 
-        private static ResultEvidence ReadEvidence(SavedProfileResult result, string raw, JavaScriptSerializer serializer)
+        private static ResultEvidence ReadEvidence(string raw, JavaScriptSerializer serializer)
         {
-            if ((result.Kind != "time" && !result.FinishRoad.HasValue) || result.SourceKind == "capture" || raw == null)
+            if (raw == null)
                 return null;
             try
             {
@@ -206,13 +215,14 @@ namespace TDU2_Track_Records
         private static string ArchivedScorecardKey(SavedProfileResult result, ResultEvidence scorecard, JavaScriptSerializer serializer)
         {
             // Older imports may date rows by snapshot time. Compare the full scorecard.
-            if (result.Kind != "time" || result.SourceKind != "round" || result.ResultKey == null || result.Surface != null ||
+            if (result.SourceKind != "round" || result.ResultKey == null || result.Surface != null ||
                 scorecard?.scores?.Length != 8 || scorecard.scores[7] != result.Value ||
                 string.IsNullOrEmpty(scorecard.driver_id) || string.IsNullOrEmpty(scorecard.contest_id) ||
                 string.IsNullOrEmpty(scorecard.save_sha256))
                 return null;
 
             return serializer.Serialize(new object[] { result.ProfileKey.ToUpperInvariant(), result.EventCode.ToUpperInvariant(),
+                result.Kind, result.Kind == "time" ? null : result.AttemptDate,
                 scorecard.driver_id, scorecard.contest_id, scorecard.scores, scorecard.verified_capture_splits });
         }
 
@@ -220,9 +230,7 @@ namespace TDU2_Track_Records
         {
             (string Profile, string Event, string Kind, double Value) MatchKey(SavedProfileResult row) =>
                 (row.ProfileKey.ToUpperInvariant(), row.EventCode.ToUpperInvariant(), row.Kind, row.Value);
-            var attempts = results.Where(row => (row.Kind == "time" || row.FinishRoad.HasValue) &&
-                    row.SourceKind == "round" && row.AttemptDate.HasValue)
-                .ToLookup(MatchKey);
+            var attempts = results.Where(row => row.SourceKind == "round" && row.AttemptDate.HasValue).ToLookup(MatchKey);
             var linked = new HashSet<SavedProfileResult>();
             foreach (var ranking in results.Where(row => row.SourceKind == "ranking"))
             {
@@ -231,6 +239,7 @@ namespace TDU2_Track_Records
                     evidence.TryGetValue(attempt, out var proof) &&
                     (ConfirmedRankingUpdate(attempt, proof) ||
                         (!string.IsNullOrEmpty(rankingProof?.save_sha256) && proof.save_sha256 == rankingProof.save_sha256 &&
+                            proof.driver_id == rankingProof.driver_id &&
                             proof.scores?.Length == 8 && proof.scores[7] == attempt.Value))).Take(2).ToList();
                 if (matches.Count != 1)
                     continue;
@@ -249,6 +258,8 @@ namespace TDU2_Track_Records
                 run.Conditions = run.Conditions ?? ranking.Conditions;
                 run.Orientation = run.Orientation ?? ranking.Orientation;
                 run.Surface = run.Surface ?? ranking.Surface;
+                run.DrivingSettings = DrivingSettings.WithManualSettings(ranking.DrivingSettings,
+                    run.DrivingSettings?.shift_type, run.DrivingSettings?.driving_mode);
                 linked.Add(ranking);
             }
             results.RemoveAll(linked.Contains);
@@ -271,43 +282,152 @@ namespace TDU2_Track_Records
             public SavedEventRound after { get; set; }
         }
 
+        private sealed class RecordedReviewResult
+        {
+            internal SavedResultEdit Row { get; set; }
+            internal string ProfileKey { get; set; }
+            internal string VehicleVin { get; set; }
+            internal long? Timestamp { get; set; }
+            internal string Time { get; set; }
+            internal double? Score { get; set; }
+            internal double? SpeedKmh { get; set; }
+        }
+
         internal static List<SavedResultEdit> ReadForReview(string connectionString, int eventId)
         {
             var cars = EventCatalog.ReadSavedCarOptions(connectionString, eventId);
-            var result = Read(connectionString, eventId).Select(row => new SavedResultEdit(row, cars)).ToList();
             using (var connection = new SQLiteConnection(connectionString))
             using (var command = new SQLiteCommand(connection))
             {
                 connection.Open();
-                command.Parameters.AddWithValue("@Event", eventId);
-                command.CommandText = "SELECT RaceType FROM events WHERE id=@Event;";
-                if (!(command.ExecuteScalar() is string raceType))
-                    return result;
-
-                var rules = EventCatalog.ResultRules(raceType);
-                command.CommandText = $@"
-                    SELECT r.id, COALESCE({EventCatalog.RecordProfileName},'Profile unknown'), {rules.Value},
-                        r.score, r.carName, r.conditions, r.orientation, r.timestamp
-                    FROM records r {EventCatalog.RecordProfileJoins}
-                    WHERE r.trackId=@Event AND {EventCatalog.ComparisonProfileFilter}
-                        AND COALESCE({EventCatalog.RecordProfile},'') COLLATE NOCASE <> 'DevTesting'
-                    ORDER BY r.timestamp DESC, r.id DESC;";
-                using (var rows = command.ExecuteReader())
+                using (var transaction = connection.BeginTransaction(System.Data.IsolationLevel.ReadCommitted))
                 {
-                    while (rows.Read())
+                    command.Transaction = transaction;
+                    var history = Read(connection, eventId, transaction);
+                    command.Parameters.AddWithValue("@Event", eventId);
+                    command.CommandText = "SELECT RaceType, Laps FROM events WHERE id=@Event;";
+                    string raceType;
+                    int laps;
+                    using (var evt = command.ExecuteReader())
                     {
-                        var stamp = rows[7].ToString();
-                        string source = DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date)
-                            ? date.ToLocalTime().ToString("g") : "Recorded";
-                        string value = rows.IsDBNull(2) ? "—" : EventCatalog.FormatResult(raceType, rows[2], !rows.IsDBNull(3));
-                        int surface = rows.GetInt32(5), direction = rows.GetInt32(6);
-                        result.Add(new SavedResultEdit(null, rows.GetInt64(0), rows.GetString(1), value,
-                            source, rows.GetString(4), surface == 0 || surface == 1 || surface == EventWeather.MixedRoad ? (int?)surface : null,
-                            direction == 0 || direction == 1 ? (int?)direction : null));
+                        if (!evt.Read() || evt.IsDBNull(0))
+                            return history.Select(row => new SavedResultEdit(row, cars)).ToList();
+                        raceType = evt.GetString(0);
+                        laps = evt.IsDBNull(1) ? 0 : evt.GetInt32(1);
                     }
+
+                    var rules = EventCatalog.ResultRules(raceType);
+                    var serializer = new JavaScriptSerializer();
+                    var recorded = new List<RecordedReviewResult>();
+                    command.CommandText = $@"
+                        SELECT r.id, COALESCE({EventCatalog.RecordProfileName},'Profile unknown'), {rules.Value},
+                            r.score, r.carName, r.conditions, r.orientation, r.timestamp,
+                            ri.source_result, settings.shift_type, settings.driving_mode, {DrivingSettings.ImportedRecordIdentity},
+                            {EventCatalog.RecordProfile}, r.vehicleVin, ri.result_id, r.Average_Speed_Metric
+                        FROM records r {EventCatalog.RecordProfileJoins}
+                        LEFT JOIN recorder_imports ri ON ri.record_id=r.id
+                        LEFT JOIN event_driving_settings settings ON settings.result_identity={DrivingSettings.ImportedRecordIdentity}
+                        WHERE r.trackId=@Event AND {EventCatalog.ComparisonProfileFilter}
+                            AND COALESCE({EventCatalog.RecordProfile},'') COLLATE NOCASE <> 'DevTesting'
+                        ORDER BY r.timestamp DESC, r.id DESC;";
+                    using (var rows = command.ExecuteReader())
+                    {
+                        while (rows.Read())
+                        {
+                            bool dated = DateTimeOffset.TryParse(rows[7].ToString(), CultureInfo.InvariantCulture,
+                                DateTimeStyles.AssumeUniversal, out var date);
+                            bool captured = !rows.IsDBNull(14);
+                            string value = rows.IsDBNull(2) ? "—" : EventCatalog.FormatResult(raceType, rows[2], !rows.IsDBNull(3));
+                            int? surface = rows.IsDBNull(5) ? (int?)null : rows.GetInt32(5);
+                            int? direction = rows.IsDBNull(6) ? (int?)null : rows.GetInt32(6);
+                            var settings = DrivingSettings.WithManualSettings(DrivingSettings.FromEvidence(rows[8] as string, serializer),
+                                rows.IsDBNull(9) ? (int?)null : rows.GetInt32(9), rows.IsDBNull(10) ? (int?)null : rows.GetInt32(10));
+                            recorded.Add(new RecordedReviewResult
+                            {
+                                Row = new SavedResultEdit(null, rows.GetInt64(0), rows.GetString(1), value,
+                                    captured ? "Live capture" : "Track Records record", dated ? date.LocalDateTime : (DateTime?)null,
+                                    rows.GetString(4), surface == 0 || surface == 1 || surface == EventWeather.MixedRoad ? surface : null,
+                                    direction == 0 || direction == 1 ? direction : null,
+                                    drivingSettings: settings, drivingSettingsIdentity: rows.GetString(11)),
+                                ProfileKey = rows.GetValue(12) as string,
+                                VehicleVin = rows.GetValue(13) as string,
+                                Timestamp = dated ? date.ToUnixTimeSeconds() : (long?)null,
+                                Time = rows.GetValue(2) as string,
+                                Score = rows.IsDBNull(3) ? (double?)null : rows.GetDouble(3),
+                                SpeedKmh = rows.IsDBNull(15) ? (double?)null : rows.GetDouble(15)
+                            });
+                        }
+                    }
+
+                    return MergeReviewResults(history, recorded, cars, EventCatalog.ResultKind(raceType),
+                        EventCatalog.SupportsOrientation(raceType, laps));
                 }
             }
-            return result;
+        }
+
+        private static List<SavedResultEdit> MergeReviewResults(List<SavedProfileResult> history, List<RecordedReviewResult> recorded,
+            IReadOnlyList<SavedCarOption> cars, string kind, bool hasOrientation)
+        {
+            var dated = history.Where(run => run.Kind == kind && run.AttemptDate.HasValue && run.SourceKind != "ranking").ToList();
+            var linked = new Dictionary<SavedProfileResult, RecordedReviewResult>();
+            var matchedRecords = new HashSet<RecordedReviewResult>();
+
+            void MatchUnique(Func<RecordedReviewResult, SavedProfileResult, bool> sameRun)
+            {
+                var possibilities = (from record in recorded
+                                     where !matchedRecords.Contains(record)
+                                     from run in dated
+                                     where !linked.ContainsKey(run) && sameRun(record, run)
+                                     select new { Record = record, Run = run }).ToList();
+                var byRun = possibilities.ToLookup(pair => pair.Run);
+                foreach (var group in possibilities.GroupBy(pair => pair.Record).Where(group => group.Count() == 1))
+                {
+                    var pair = group.Single();
+                    if (byRun[pair.Run].Count() != 1)
+                        continue;
+                    linked.Add(pair.Run, pair.Record);
+                    matchedRecords.Add(pair.Record);
+                }
+            }
+
+            // The recorder's result ID identifies the same attempt even if dates or display precision differ.
+            MatchUnique((record, run) => record.Row.DrivingSettingsIdentity.StartsWith("capture:", StringComparison.Ordinal) &&
+                record.Row.DrivingSettingsIdentity == run.DrivingSettingsIdentity &&
+                string.Equals(record.ProfileKey, run.ProfileKey, StringComparison.OrdinalIgnoreCase));
+
+            // Older manually recorded runs have no capture ID. Require compatible evidence and a unique
+            // result in both directions, within 60 seconds of the saved finish.
+            MatchUnique((record, run) => record.Row.DrivingSettingsIdentity.StartsWith("record:", StringComparison.Ordinal) &&
+                SameLegacyResult(record, run, hasOrientation));
+            return history.Select(run => linked.TryGetValue(run, out var record)
+                    ? new SavedResultEdit(run, record.Row) : new SavedResultEdit(run, cars))
+                .Concat(recorded.Where(record => !matchedRecords.Contains(record)).Select(record => record.Row)).ToList();
+        }
+
+        private static bool SameLegacyResult(RecordedReviewResult record, SavedProfileResult run, bool hasOrientation)
+        {
+            if (!record.Timestamp.HasValue || Math.Abs(record.Timestamp.Value - run.AttemptDate.Value) > 60 ||
+                string.IsNullOrEmpty(record.ProfileKey) ||
+                !string.Equals(record.ProfileKey, run.ProfileKey, StringComparison.OrdinalIgnoreCase) ||
+                (run.CarName != null && !string.Equals(run.CarName, record.Row.Car.Label, StringComparison.OrdinalIgnoreCase)) ||
+                (run.VehicleVin != null && record.VehicleVin != null && run.VehicleVin != record.VehicleVin) ||
+                (run.EffectiveConditions.HasValue && record.Row.Surface.Value.HasValue &&
+                    run.EffectiveConditions != record.Row.Surface.Value) ||
+                (hasOrientation && run.Orientation.HasValue && record.Row.Direction.Value.HasValue &&
+                    run.Orientation != record.Row.Direction.Value))
+                return false;
+
+            if (run.Kind == "points")
+                return record.Score == Math.Truncate(run.Value) || Math.Abs((record.Score ?? double.NaN) - run.Value) < .005;
+            if (run.Kind == "speed")
+                return !record.Score.HasValue && Math.Abs((record.SpeedKmh ?? double.NaN) - run.Value * 3.6) < .015;
+            if (record.Time == null)
+                return false;
+
+            double timed = TimedOrder(record.Time);
+            int point = record.Time.IndexOf('.');
+            return point >= 0 && record.Time.Length - point - 1 == 2 ? DisplayedHundredths(timed) == DisplayedHundredths(run.Value)
+                : Math.Abs(timed - run.Value) < .0005;
         }
 
         internal static bool SaveMetadata(string connectionString, int eventId, IReadOnlyList<SavedResultEdit> edits)
@@ -343,6 +463,13 @@ namespace TDU2_Track_Records
                 command.Parameters.AddWithValue("@ChangeDirection", edit.ChangesDirection);
                 command.Parameters.AddWithValue("@Conditions", (object)edit.Surface.Value ?? DBNull.Value);
                 command.Parameters.AddWithValue("@Orientation", (object)edit.Direction.Value ?? DBNull.Value);
+                if (edit.ChangesDrivingSettings)
+                {
+                    command.Parameters.AddWithValue("@ChangeShift", edit.ChangesGearbox);
+                    command.Parameters.AddWithValue("@ChangeAssist", edit.ChangesAssist);
+                    command.Parameters.AddWithValue("@Shift", (object)edit.Gearbox.Value ?? DBNull.Value);
+                    command.Parameters.AddWithValue("@Assist", (object)edit.Assist.Value ?? DBNull.Value);
+                }
                 if (edit.RecordId.HasValue)
                 {
                     command.Parameters.AddWithValue("@Record", edit.RecordId.Value);
@@ -351,10 +478,17 @@ namespace TDU2_Track_Records
                         SET conditions=CASE WHEN @ChangeSurface THEN COALESCE(@Conditions,-1) ELSE conditions END,
                             orientation=CASE WHEN @ChangeDirection THEN COALESCE(@Orientation,-1) ELSE orientation END
                         WHERE id=@Record AND trackId=@Event;";
-                    return command.ExecuteNonQuery() == 1;
+                    if (command.ExecuteNonQuery() != 1)
+                        return false;
+                    if (edit.ChangesDrivingSettings && !WriteDrivingSettings(command, DrivingSettings.ImportedRecordIdentity, @"
+                        FROM records r LEFT JOIN recorder_imports ri ON ri.record_id=r.id
+                        WHERE r.id=@Record AND r.trackId=@Event"))
+                        return false;
                 }
 
                 var result = edit.Saved;
+                if (result == null)
+                    return true;
                 command.Parameters.AddWithValue("@Profile", result.ProfileKey);
                 command.Parameters.AddWithValue("@Code", result.EventCode);
                 command.Parameters.AddWithValue("@Kind", result.Kind);
@@ -377,22 +511,37 @@ namespace TDU2_Track_Records
                     command.ExecuteNonQuery();
                 }
                 var keyParameter = command.Parameters.AddWithValue("@Key", DBNull.Value);
-                command.CommandText = @"
-                    UPDATE saved_event_results
-                    SET vehicle_id=CASE WHEN @ChangeCar THEN @Car ELSE vehicle_id END,
-                        conditions=CASE WHEN @ChangeSurface THEN @Conditions ELSE conditions END,
-                        orientation=CASE WHEN @ChangeDirection THEN @Orientation ELSE orientation END
-                    WHERE profile_key=@Profile AND event_code=@Code AND result_kind=@Kind AND result_value=@Value
-                        AND (result_key=@Key OR (@Key IS NULL AND source_kind='ranking'))
-                        AND EXISTS (SELECT 1 FROM events WHERE id=@Event AND GameEventCode=@Code COLLATE NOCASE);";
+                const string match = @"
+                    WHERE h.profile_key=@Profile AND h.event_code=@Code AND h.result_kind=@Kind AND h.result_value=@Value
+                        AND (h.result_key=@Key OR (@Key IS NULL AND h.source_kind='ranking'))
+                        AND EXISTS (SELECT 1 FROM events WHERE id=@Event AND GameEventCode=@Code COLLATE NOCASE)";
                 foreach (string key in keys)
                 {
                     keyParameter.Value = (object)key ?? DBNull.Value;
+                    command.CommandText = @"
+                        UPDATE saved_event_results AS h
+                        SET vehicle_id=CASE WHEN @ChangeCar THEN @Car ELSE vehicle_id END,
+                            conditions=CASE WHEN @ChangeSurface THEN @Conditions ELSE conditions END,
+                            orientation=CASE WHEN @ChangeDirection THEN @Orientation ELSE orientation END" + match;
                     if (command.ExecuteNonQuery() != 1)
+                        return false;
+                    if (edit.ChangesDrivingSettings && !WriteDrivingSettings(command, DrivingSettings.SavedResultIdentity,
+                        " FROM saved_event_results h" + match))
                         return false;
                 }
                 return true;
             }
+        }
+
+        private static bool WriteDrivingSettings(SQLiteCommand command, string identity, string source)
+        {
+            command.CommandText = $@"
+                INSERT INTO event_driving_settings (result_identity,shift_type,driving_mode)
+                SELECT {identity}, CASE WHEN @ChangeShift THEN @Shift END, CASE WHEN @ChangeAssist THEN @Assist END" + source + @"
+                ON CONFLICT(result_identity) DO UPDATE SET
+                    shift_type=CASE WHEN @ChangeShift THEN excluded.shift_type ELSE event_driving_settings.shift_type END,
+                    driving_mode=CASE WHEN @ChangeAssist THEN excluded.driving_mode ELSE event_driving_settings.driving_mode END;";
+            return command.ExecuteNonQuery() == 1;
         }
 
         internal static (List<Lap> Board, List<Lap> ByProfile) Combine(
@@ -407,6 +556,7 @@ namespace TDU2_Track_Records
             var candidates = matchingHistory
                 .Where(result => !result.ReportedAtCentiseconds || !matchingHistory.Any(saved =>
                     !saved.ReportedAtCentiseconds && saved.VehicleId == result.VehicleId &&
+                    (!result.EffectiveConditions.HasValue || result.EffectiveConditions == saved.EffectiveConditions) &&
                     (!hasOrientation || !result.Orientation.HasValue || result.Orientation == saved.Orientation) &&
                     string.Equals(saved.ProfileKey, result.ProfileKey, StringComparison.OrdinalIgnoreCase) &&
                     DisplayedHundredths(saved.Value) == DisplayedHundredths(result.Value)))
@@ -420,6 +570,7 @@ namespace TDU2_Track_Records
                         LapTime = result.FormattedValue, WeatherConditions = result.EffectiveConditions?.ToString() ?? "",
                         Orientation = hasOrientation ? result.Orientation?.ToString(CultureInfo.InvariantCulture) ?? "" : "",
                         Surface = result.Surface,
+                        DrivingSettings = result.DrivingSettings,
                         FinishRoad = result.FinishRoad,
                         ProfileKey = result.ProfileKey, Profile = result.ProfileName, HasProfile = true,
                         IsImported = true, HasCar = result.CarName != null, SavedResult = result,
@@ -434,17 +585,20 @@ namespace TDU2_Track_Records
                 .ThenByDescending(lap => !string.IsNullOrEmpty(lap.WeatherConditions))
                 .ThenByDescending(lap => lap.SavedResult?.SourceKind == "ranking")
                 .ThenBy(lap => lap.Profile, StringComparer.OrdinalIgnoreCase).ToList();
+            bool anySurface = conditions == (int)PowerLapSurface.Any;
             var byProfile = sorted.Where(lap => lap.HasProfile)
                 .GroupBy(lap => lap.ProfileKey, StringComparer.OrdinalIgnoreCase).SelectMany(profile =>
                 {
                     var carBests = profile.Where(lap => lap.HasCar)
-                        .GroupBy(lap => (Car: lap.carName.ToUpperInvariant(), Class: lap.carClass.ToUpperInvariant()))
+                        .GroupBy(lap => (Car: lap.carName.ToUpperInvariant(), Class: lap.carClass.ToUpperInvariant(),
+                            Road: anySurface ? lap.RoadCondition : null))
                         .Select(group => group.First());
                     Lap overall = profile.First();
                     return overall.HasCar ? carBests : carBests.Concat(new[] { overall });
                 }).ToList();
             var unlinked = sorted.Where(lap => !lap.HasProfile && lap.HasCar)
-                .GroupBy(lap => (Car: lap.carName.ToUpperInvariant(), Class: lap.carClass.ToUpperInvariant()))
+                .GroupBy(lap => (Car: lap.carName.ToUpperInvariant(), Class: lap.carClass.ToUpperInvariant(),
+                    Road: anySurface ? lap.RoadCondition : null))
                 .Select(group => group.First());
             var board = unlinked.Concat(byProfile).OrderBy(lap => lap.OrderValue)
                 .ThenBy(lap => lap.IsImported).ThenBy(lap => lap.Profile, StringComparer.OrdinalIgnoreCase).ToList();

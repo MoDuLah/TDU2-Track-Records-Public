@@ -134,7 +134,9 @@
       <DependentUpon>RunComparisonWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="AutoEventTracker.cs" />
+    <Compile Include="DrivingSettings.cs" />
     <Compile Include="LiveEventWeather.cs" />
+    <Compile Include="LiveCheckpointCapture.cs" />
     <Compile Include="PowerLapGarageMatches.cs" />
     <Compile Include="GarageMatchReview.cs" />
     <Compile Include="SavedCarReview.cs" />

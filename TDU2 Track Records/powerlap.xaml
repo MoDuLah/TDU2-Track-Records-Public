@@ -7,66 +7,69 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <WrapPanel>
-            <GroupBox Header="Island" Width="110">
-                <ComboBox x:Name="IslandSelector" AutomationProperties.Name="Island"/>
-            </GroupBox>
-            <GroupBox Header="Event type" Width="190">
-                <ComboBox x:Name="EventTypeSelector" DisplayMemberPath="Description" SelectedValuePath="Value"
-                          AutomationProperties.Name="Event type"/>
-            </GroupBox>
-            <GroupBox Header="Event" Width="280">
-                <ComboBox x:Name="TrackSelector" DisplayMemberPath="Name" SelectedValuePath="id"
-                          ToolTip="Events for the selected island, class, and type" AutomationProperties.Name="Event"/>
-            </GroupBox>
-            <GroupBox Header="Class" Width="158">
-                <ComboBox x:Name="ClassSelector" AutomationProperties.Name="Class">
-                    <ComboBox.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel Orientation="Horizontal">
-                                <Image Source="{Binding ImagePath}" Width="20" Height="20"/>
-                                <TextBlock Text="{Binding Description}" Margin="5,0,0,0" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                </ComboBox>
-            </GroupBox>
-            <GroupBox Header="Road surface" Width="120">
-                <ComboBox x:Name="SurfaceSelector" AutomationProperties.Name="Road surface"/>
-            </GroupBox>
-            <GroupBox x:Name="DirectionFilter" Header="Orientation" Width="130" Visibility="Collapsed">
-                <ComboBox x:Name="DirectionSelector" AutomationProperties.Name="Orientation"/>
-            </GroupBox>
-            <Button x:Name="ShowLapsButton" Content="Show Laps" IsEnabled="False" Margin="6,0,0,9"
-                    VerticalAlignment="Bottom" Style="{DynamicResource AppPrimaryButtonStyle}"/>
-            <Button x:Name="ProfileBestsButton" Content="Profile bests" IsEnabled="False" Margin="6,0,0,9"
-                    VerticalAlignment="Bottom" Style="{DynamicResource AppScopedButtonStyle}"/>
-            <Button x:Name="SavedCarsButton" Content="Saved results" IsEnabled="False" Margin="6,0,0,9"
-                    VerticalAlignment="Bottom" Style="{DynamicResource AppScopedButtonStyle}"/>
-            <Button x:Name="GarageMatchesButton" Content="Garage matches" IsEnabled="False" Margin="6,0,0,9"
-                    VerticalAlignment="Bottom" Style="{DynamicResource AppScopedButtonStyle}"/>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
-                <Button x:Name="ScreenshotButton" IsEnabled="False" Margin="6,0,0,9" VerticalAlignment="Bottom"
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <WrapPanel>
+                <GroupBox Header="Island" Width="110">
+                    <ComboBox x:Name="IslandSelector" AutomationProperties.Name="Island"/>
+                </GroupBox>
+                <GroupBox Header="Event type" Width="190">
+                    <ComboBox x:Name="EventTypeSelector" DisplayMemberPath="Description" SelectedValuePath="Value"
+                              AutomationProperties.Name="Event type"/>
+                </GroupBox>
+                <GroupBox Header="Event" Width="280">
+                    <ComboBox x:Name="TrackSelector" DisplayMemberPath="Name" SelectedValuePath="id"
+                              ToolTip="Events for the selected island, class, and type" AutomationProperties.Name="Event"/>
+                </GroupBox>
+                <GroupBox Header="Class" Width="158">
+                    <ComboBox x:Name="ClassSelector" AutomationProperties.Name="Class">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal">
+                                    <Image Source="{Binding ImagePath}" Width="20" Height="20"/>
+                                    <TextBlock Text="{Binding Description}" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </GroupBox>
+                <GroupBox Header="Road surface" Width="120">
+                    <ComboBox x:Name="SurfaceSelector" AutomationProperties.Name="Road surface"/>
+                </GroupBox>
+                <GroupBox x:Name="DirectionFilter" Header="Orientation" Width="130" Visibility="Collapsed">
+                    <ComboBox x:Name="DirectionSelector" AutomationProperties.Name="Orientation"/>
+                </GroupBox>
+                <Button x:Name="ProfileBestsButton" Content="Profile bests" IsEnabled="False" Margin="6,0,0,9"
+                        VerticalAlignment="Bottom" Style="{DynamicResource AppScopedButtonStyle}"/>
+                <Button x:Name="SavedCarsButton" Content="Saved results" IsEnabled="False" Margin="6,0,0,9"
+                        VerticalAlignment="Bottom" Style="{DynamicResource AppScopedButtonStyle}"/>
+            </WrapPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,14,0,0">
+                <Button x:Name="ScreenshotButton" IsEnabled="False" Margin="4,0,0,0"
                         Padding="10,10" Style="{DynamicResource AppScopedButtonStyle}"
-                        AutomationProperties.Name="Take a screenshot">
+                        ToolTip="Save a Power Laps screenshot" AutomationProperties.Name="Save screenshot">
                     <StackPanel Orientation="Horizontal">
                         <Path Data="M1,5 H5 L7,2 H13 L15,5 H19 V16 H1 Z M13,10 A3,3 0 1 1 7,10 A3,3 0 1 1 13,10"
                               Stroke="{DynamicResource HudTextBrush}" StrokeThickness="1.5" Width="20" Height="18"
                               Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <TextBlock Text="Take a screenshot" VerticalAlignment="Center"/>
+                        <TextBlock Text="Shot" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
-                <Button x:Name="CopyScreenshotButton" IsEnabled="False" Margin="6,0,0,9" VerticalAlignment="Bottom"
-                        Padding="10,10" Style="{DynamicResource AppScopedButtonStyle}">
+                <Button x:Name="CopyScreenshotButton" IsEnabled="False" Margin="4,0,0,0"
+                        Padding="10,10" Style="{DynamicResource AppScopedButtonStyle}"
+                        ToolTip="Copy the Power Laps screenshot to the clipboard" AutomationProperties.Name="Copy screenshot">
                     <StackPanel Orientation="Horizontal">
                         <Path Data="M5,4 H2 V18 H14 V4 H11 M5,2 H11 V6 H5 Z"
                               Stroke="{DynamicResource HudTextBrush}" StrokeThickness="1.5" Width="18" Height="18"
                               Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <TextBlock Text="Copy to clipboard" VerticalAlignment="Center"/>
+                        <TextBlock Text="Copy" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Button>
             </StackPanel>
-        </WrapPanel>
+        </Grid>
 
         <Grid Grid.Row="1" Margin="2,8,2,2">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"

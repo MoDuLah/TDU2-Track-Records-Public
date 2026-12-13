@@ -13,12 +13,12 @@ namespace TDU2_Track_Records
         internal bool HasChanges { get; private set; }
 
         internal GarageMatchReview(Window owner, string eventName, IReadOnlyList<GarageLapMatch> matches,
-            Func<GarageLapMatch, GarageProfileCandidate, string, bool> assign, bool reviewExisting,
+            Func<GarageLapMatch, GarageProfileCandidate, string, bool> assign,
             Func<GarageLapMatch, GarageProfileCandidate, string> findSavedTime)
         {
             if (owner?.IsVisible == true)
                 Owner = owner;
-            Title = eventName + (reviewExisting ? " · Review profiles" : " · Assign profiles");
+            Title = eventName + " · Review profiles";
             WindowStartupLocation = Owner == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
             Width = 620;
             SizeToContent = SizeToContent.Height;
@@ -30,15 +30,13 @@ namespace TDU2_Track_Records
             ThemeManager.ApplyScopedControlStyles(this);
             layout.Children.Add(new TextBlock
             {
-                Text = reviewExisting
-                    ? "Select a recorded lap and choose the profile that set it."
-                    : "Choose the profile that set the lap. Garage mileage is a clue.",
+                Text = "Select a recorded lap and choose the profile that set it.",
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 12)
             });
             var laps = new ComboBox
             {
-                DisplayMemberPath = reviewExisting ? "ReviewLabel" : "Label",
+                DisplayMemberPath = "ReviewLabel",
                 Margin = new Thickness(0, 0, 0, 8)
             };
             AutomationProperties.SetName(laps, "Lap");
@@ -75,7 +73,7 @@ namespace TDU2_Track_Records
                 savedTime = null;
                 try
                 {
-                    if (reviewExisting && laps.SelectedItem is GarageLapMatch match &&
+                    if (laps.SelectedItem is GarageLapMatch match &&
                         profiles.SelectedItem is GarageProfileCandidate candidate)
                         savedTime = findSavedTime(match, candidate);
                 }
@@ -92,14 +90,14 @@ namespace TDU2_Track_Records
             {
                 var match = laps.SelectedItem as GarageLapMatch;
                 profiles.ItemsSource = match?.Candidates;
-                string key = reviewExisting ? match?.Lap.ProfileKey : match?.SuggestedProfileKey;
+                string key = match?.Lap.ProfileKey;
                 profiles.SelectedItem = match?.Candidates.FirstOrDefault(candidate => candidate.ProfileKey == key);
                 UpdateSavedTime();
             }
 
             void LoadLaps(GarageLapMatch selected = null)
             {
-                laps.ItemsSource = matches.Where(lap => (reviewExisting || !lap.Lap.HasProfile) && lap.Candidates.Count > 0).ToList();
+                laps.ItemsSource = matches.Where(lap => lap.Candidates.Count > 0).ToList();
                 if (selected != null)
                     laps.SelectedItem = selected;
                 else
@@ -121,7 +119,7 @@ namespace TDU2_Track_Records
                     {
                         HasChanges = true;
                         status.Text = $"Assigned {match.Label} to {profile.ProfileName}.";
-                        LoadLaps(reviewExisting ? match : null);
+                        LoadLaps(match);
                     }
                     else
                         status.Text = "This lap or profile changed. Reopen the report to refresh.";

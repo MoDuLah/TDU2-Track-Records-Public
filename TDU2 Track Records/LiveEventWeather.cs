@@ -235,7 +235,7 @@ namespace TDU2_Track_Records
                 {
                     Dispose();
                     UnavailableReason = error is Win32Exception accessError && accessError.NativeErrorCode == 5
-                        ? "Run Track Records as administrator to read the road surface from the elevated game."
+                        ? "Run Track Records as administrator to read live data from the elevated game."
                         : error.Message;
                     return null;
                 }
@@ -299,6 +299,29 @@ namespace TDU2_Track_Records
                 Wetness = wet.Value, Water = water.Value,
                 Clock = (int)(hour * 3600 + minute * 60 + second)
             };
+        }
+
+        internal LiveCheckpointCapture.Sample ReadCheckpoint()
+        {
+            if (handle == null)
+                return null;
+
+            // On the supported retail executable the local driver is the first
+            // timing row in the race participant manager. The game writes the
+            // checkpoint index and elapsed milliseconds into that row.
+            const long participantManager = 0x01197EC0;
+            var timing = ReadBytes(imageBase + participantManager - PreferredBase, 0x3C);
+            if (timing == null ||
+                BitConverter.ToUInt32(timing, 0) != imageBase + 0x00F08E68 - PreferredBase ||
+                BitConverter.ToInt32(timing, 0x10) < 1)
+                return null;
+
+            int gate = BitConverter.ToInt32(timing, 0x34);
+            int elapsed = BitConverter.ToInt32(timing, 0x38);
+            if (gate < 1 || gate > 512 || elapsed <= 0)
+                return null;
+
+            return new LiveCheckpointCapture.Sample { Gate = gate, ElapsedMs = elapsed, ObservedUtc = DateTime.UtcNow };
         }
 
         private void Attach(int pid)

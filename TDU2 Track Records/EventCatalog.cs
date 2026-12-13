@@ -16,15 +16,19 @@ namespace TDU2_Track_Records
         public string Kind { get; set; }
         public double Value { get; set; }
         public int? VehicleId { get; set; }
+        internal bool HasFixedCar { get; set; }
         internal string VehicleVin { get; set; }
         public string CarName { get; set; }
         public string ResultKey { get; set; }
         public string SourceKind { get; set; }
+        internal string SourceRef { get; set; }
         public long? AttemptDate { get; set; }
         public string CarClass { get; set; }
         public int? Conditions { get; set; }
         internal int? Orientation { get; set; }
         internal EventWeather Surface { get; set; }
+        internal DrivingSettings DrivingSettings { get; set; }
+        internal string DrivingSettingsIdentity { get; set; }
         internal int? FinishRoad { get; set; }
         internal int? EffectiveConditions => Conditions ?? Surface?.Road;
         public bool ReportedAtCentiseconds { get; set; }
@@ -36,6 +40,29 @@ namespace TDU2_Track_Records
                 ArchivedCopies != null ? "Archived result" : AttemptDate.HasValue
                 ? DateTimeOffset.FromUnixTimeSeconds(AttemptDate.Value).ToLocalTime().ToString("g")
                 : "Saved attempt";
+
+        internal string SourceLabel => SourceKind == "ranking" ? "Saved ranking" : OriginLabel;
+
+        internal string OriginLabel
+        {
+            get
+            {
+                if (ReportedAtCentiseconds || string.Equals(SourceRef, "Screenshot", StringComparison.OrdinalIgnoreCase))
+                    return "Screenshot";
+                if (SourceRef?.StartsWith("Track Records live save", StringComparison.OrdinalIgnoreCase) == true)
+                    return "Live capture";
+                if (SourceRef?.IndexOf(@"\TDU2 Event Recorder\", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "Event Recorder";
+                if (SourceRef?.IndexOf(".zip!", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    SourceRef?.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) == true ||
+                    SourceRef?.EndsWith(".ori", StringComparison.OrdinalIgnoreCase) == true)
+                    return "Save backup";
+                return "Game save";
+            }
+        }
+
+        internal DateTime? LocalAttemptTime => AttemptDate.HasValue
+            ? (DateTime?)DateTimeOffset.FromUnixTimeSeconds(AttemptDate.Value).LocalDateTime : null;
 
         public string FormattedValue
         {
@@ -70,6 +97,10 @@ namespace TDU2_Track_Records
 
     internal static class EventCatalog
     {
+        internal const string CasinoTrialCar = @"CASE
+            WHEN e.Island='Casino' AND e.RaceType='Time Attack SP' AND e.GameEventCode IN ('CASBACK','CASINO')
+            THEN CAST(NULLIF(TRIM(e.RestrictedCar),'') AS INTEGER) END";
+
         internal static void EnsureSchema(string connectionString)
         {
             using (var connection = new SQLiteConnection(connectionString))
@@ -109,7 +140,58 @@ namespace TDU2_Track_Records
                         BEGIN
                             UPDATE records SET eventName=NEW.Name WHERE trackId=NEW.id;
                         END;");
+                    LinkCasinoTimeTrials(connection, transaction);
                     transaction.Commit();
+                }
+            }
+        }
+
+        private static void LinkCasinoTimeTrials(SQLiteConnection connection, SQLiteTransaction transaction)
+        {
+            // Casino progression stores CASBACK as the public best and CASINO as the VIP best.
+            const string findTrial = @"
+                SELECT trial.id, alias.id
+                FROM events trial
+                LEFT JOIN events alias ON alias.Island='Casino' AND alias.RaceType='Time Attack SP'
+                    AND alias.Name=@Alias COLLATE NOCASE AND alias.GameEventCode=@Code
+                WHERE trial.Name=@Name COLLATE NOCASE AND trial.Island='Casino'
+                  AND trial.RaceType='Time Attack SP'
+                  AND (NULLIF(TRIM(trial.GameEventCode),'') IS NULL OR trial.GameEventCode=@Code)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM events other
+                      WHERE other.id<>trial.id AND other.id IS NOT alias.id
+                        AND (other.GameEventCode=@Code OR (other.Name=@Name COLLATE NOCASE
+                            AND other.Island=trial.Island AND other.RaceType=trial.RaceType))
+                  );";
+            const string mergeTrial = @"
+                UPDATE events SET GameEventCode=@Code,
+                    Runs=COALESCE(Runs,0)+(SELECT COALESCE(Runs,0) FROM events WHERE id=@AliasId)
+                WHERE id=@TrialId AND @AliasId IS NOT NULL;
+                UPDATE records SET trackId=@TrialId WHERE trackId=@AliasId;
+                DELETE FROM events WHERE id=@AliasId;
+                UPDATE events SET GameEventCode=@Code WHERE id=@TrialId AND GameEventCode IS NOT @Code;";
+
+            foreach (var (name, code) in new[] { ("Public Casino Time Trial", "CASBACK"), ("VIP Casino Time Trial", "CASINO") })
+            {
+                using (var command = new SQLiteCommand(findTrial, connection, transaction))
+                {
+                    command.Parameters.AddWithValue("@Name", name);
+                    command.Parameters.AddWithValue("@Code", code);
+                    command.Parameters.AddWithValue("@Alias", $"Casino Time Trial ({code})");
+                    int trialId;
+                    object aliasId;
+                    using (var reader = command.ExecuteReader())
+                    {
+                        if (!reader.Read())
+                            continue;
+                        trialId = reader.GetInt32(0);
+                        aliasId = reader.GetValue(1);
+                    }
+
+                    command.CommandText = mergeTrial;
+                    command.Parameters.AddWithValue("@TrialId", trialId);
+                    command.Parameters.AddWithValue("@AliasId", aliasId);
+                    command.ExecuteNonQuery();
                 }
             }
         }
@@ -561,7 +643,8 @@ namespace TDU2_Track_Records
                 LEFT JOIN saved_event_results h ON h.profile_key=b.profile_key COLLATE NOCASE
                     AND h.event_code=b.event_code COLLATE NOCASE AND h.result_kind=b.kind
                     AND h.result_value=b.value AND h.source_kind='ranking'
-                LEFT JOIN vehicles car ON car.id=CASE WHEN h.result_key IS NULL THEN b.vehicle_id ELSE h.vehicle_id END
+                LEFT JOIN vehicles car ON car.id=COALESCE(" + CasinoTrialCar + @",
+                    CASE WHEN h.result_key IS NULL THEN b.vehicle_id ELSE h.vehicle_id END)
                 WHERE e.id=@Event AND " + ComparisonProfileFilter + @"
                 ORDER BY CASE WHEN b.kind='time' THEN b.value ELSE -b.value END,
                     p.profile_name COLLATE NOCASE, b.profile_key;";

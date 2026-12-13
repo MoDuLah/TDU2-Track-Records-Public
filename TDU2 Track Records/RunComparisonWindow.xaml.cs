@@ -38,6 +38,7 @@ namespace TDU2_Track_Records
             EventHeading.Text = Title;
             SelectedRun.Text = Describe(selected.Lap);
             SelectedSource.Text = DescribeConditions(selected);
+            SelectedDrivingSettings.Content = selected.Lap.DrivingSettings;
             if (speedTrap)
             {
                 MarkerColumn.Header = "Camera";
@@ -109,6 +110,7 @@ namespace TDU2_Track_Records
             ReferenceCard.Visibility = reference == null ? Visibility.Collapsed : Visibility.Visible;
             ReferenceRun.Text = reference?.Lap == null ? reference?.Source : Describe(reference.Lap);
             ReferenceSource.Text = reference?.Lap == null ? "" : DescribeConditions(reference);
+            ReferenceDrivingSettings.Content = reference?.Lap?.DrivingSettings;
             FinishGap.Text = FinishComparison(reference?.Lap);
 
             bool compareReadings = CanCompareReadings(reference);
@@ -229,7 +231,7 @@ namespace TDU2_Track_Records
             return rows;
         }
 
-        private static string Describe(Lap lap) => $"{lap.DisplayProfile} · {lap.carName} · {lap.LapTime}";
+        private static string Describe(Lap lap) => $"{lap.Profile} · {lap.carName} · {lap.LapTime}";
 
         private string DescribeConditions(RunReportData run)
         {
@@ -260,12 +262,16 @@ namespace TDU2_Track_Records
         private string BuildReportText(ComparisonMode mode, RunReportData reference, bool compareReadings)
         {
             var lines = new List<string> { Title, "", "Selected · " + SelectedRun.Text, SelectedSource.Text };
+            if (selected.Lap.DrivingSettings != null)
+                lines.Add(selected.Lap.DrivingSettings.Description);
             if (reference != null)
             {
                 lines.Add("");
                 lines.Add(mode.Label + " · " + ReferenceRun.Text);
                 if (!string.IsNullOrEmpty(ReferenceSource.Text))
                     lines.Add(ReferenceSource.Text);
+                if (reference.Lap?.DrivingSettings != null)
+                    lines.Add(reference.Lap.DrivingSettings.Description);
             }
             if (!string.IsNullOrEmpty(FinishGap.Text))
                 lines.Add(FinishGap.Text);
